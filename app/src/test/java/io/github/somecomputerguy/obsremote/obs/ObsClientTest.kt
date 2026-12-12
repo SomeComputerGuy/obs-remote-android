@@ -1086,6 +1086,28 @@ class ObsClientTest {
         val requests = fake.sceneListRequests; kotlinx.coroutines.delay(500); assertEquals(requests, fake.sceneListRequests)
         assertEquals(ConnectionState.Connected, client.connection.value)
     }
+    @Test fun staleCapAcceptKeepsNewerEventProgram() = runBlocking {
+        val fake = FakeObs(); val client = newClient()
+        client.connect(startServer(fake), "testpassword"); awaitConnected(client); awaitScenes(client) { it.programScene == "Scene B" }
+        fake.scenes = listOf("Scene A" to 0, "Scene B" to 1, "Scene C" to 2, "Scene D" to 3)
+        fake.holdAllSceneListResponses = true; client.refresh() // held snapshots still report program Scene B
+        repeat(5) { staleCycle(fake, client) } // each sends CurrentProgramSceneChanged to Scene C during a flight
+        val state = awaitScenes(client) { it.scenes.contains("Scene D") }
+        assertEquals(listOf("Scene D", "Scene C", "Scene B", "Scene A"), state.scenes)
+        assertEquals("Scene C", state.programScene)
+    }
+    @Test fun controlOnlySceneNamesListedAsUniqueUnnamedAndMapped() = runBlocking {
+        val raw1 = "‮​"; val raw2 = "‎\u0007"
+        val fake = FakeObs(scenes = listOf(raw1 to 0, "Good" to 1, raw2 to 2), programScene = raw1); val client = newClient()
+        client.connect(startServer(fake), "testpassword"); awaitConnected(client)
+        val state = awaitScenes(client) { it.scenes.size == 3 }
+        assertEquals(listOf("(unnamed scene)", "Good", "(unnamed scene) (2)"), state.scenes)
+        assertEquals("(unnamed scene) (2)", state.programScene)
+        client.setProgramScene("(unnamed scene)"); assertEquals(raw2, fake.lastSetScene)
+        client.setProgramScene("(unnamed scene) (2)"); assertEquals(raw1, fake.lastSetScene)
+        fake.sendEvent("CurrentProgramSceneChanged", JSONObject().put("sceneName", raw2))
+        assertEquals("(unnamed scene)", awaitScenes(client) { it.programScene == "(unnamed scene)" }.programScene)
+    }
     @Test fun thirdConsecutiveMalformedFrameFailsGoodFrameResets() = runBlocking {
         val fake = FakeObs(); val client = newClient()
         client.connect(startServer(fake), "testpassword"); awaitConnected(client); awaitScenes(client) { it.scenes.isNotEmpty() }
