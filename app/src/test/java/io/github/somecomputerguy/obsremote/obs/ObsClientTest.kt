@@ -1099,4 +1099,20 @@ class ObsClientTest {
         assertEquals("Program", awaitScenes(client) { it.programScene == "Program" }.programScene)
         client.screenshot("Program", 640); assertEquals(rawProgram, fake.lastScreenshot?.optString("sourceName"))
     }
+
+    @Test fun collidingSanitizedNamesUniqueTappableAndProgramMapped() = runBlocking {
+        val rawB = "Cam‮"
+        val fake = FakeObs(scenes = listOf("Cam" to 0, rawB to 1, "Cam (2)" to 2), programScene = "Cam")
+        val client = newClient()
+        client.connect(startServer(fake), "testpassword"); awaitConnected(client)
+        val state = awaitScenes(client) { it.scenes.size == 3 }
+        assertEquals(listOf("Cam (2)", "Cam", "Cam (3)"), state.scenes)
+        assertEquals("Cam (3)", state.programScene)
+        client.setProgramScene("Cam (2)"); assertEquals("Cam (2)", fake.lastSetScene)
+        client.setProgramScene("Cam"); assertEquals(rawB, fake.lastSetScene)
+        client.setProgramScene("Cam (3)"); assertEquals("Cam", fake.lastSetScene)
+        fake.sendEvent("CurrentProgramSceneChanged", JSONObject().put("sceneName", rawB))
+        assertEquals("Cam", awaitScenes(client) { it.programScene == "Cam" }.programScene)
+        client.setProgramScene("Cam (3)"); assertEquals("Cam", fake.lastSetScene)
+    }
 }
