@@ -12,6 +12,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -31,6 +32,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -39,6 +41,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -71,9 +74,12 @@ fun SetupScreen(viewModel: AppViewModel) {
     val address by viewModel.setupAddress.collectAsStateWithLifecycle()
     val password by viewModel.setupPassword.collectAsStateWithLifecycle()
     val setupVisit by viewModel.setupVisit.collectAsStateWithLifecycle()
+    val holdMode by viewModel.holdMode.collectAsStateWithLifecycle()
+    val hasCustomOrder by viewModel.hasCustomOrder.collectAsStateWithLifecycle()
     var showPassword by rememberSaveable { mutableStateOf(false) }
     var addressError by rememberSaveable(setupVisit) { mutableStateOf<String?>(null) }
     var showForgetConfirm by rememberSaveable { mutableStateOf(false) }
+    var showResetConfirm by rememberSaveable { mutableStateOf(false) }
     val passwordFocus = remember { FocusRequester() }
     var showScanner by rememberSaveable { mutableStateOf(false) }
     var cameraError by rememberSaveable(setupVisit) { mutableStateOf<String?>(null) }
@@ -180,6 +186,24 @@ fun SetupScreen(viewModel: AppViewModel) {
                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp).heightIn(min = 48.dp),
             ) { Text(stringResource(R.string.forget_server), color = MaterialTheme.colorScheme.error) }
         }
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(top = 20.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(stringResource(R.string.hold_mode_title), Modifier.weight(1f))
+            Switch(checked = holdMode, onCheckedChange = { viewModel.setHoldMode(it) })
+        }
+        Text(
+            stringResource(R.string.hold_mode_summary),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 4.dp),
+        )
+        OutlinedButton(
+            onClick = { showResetConfirm = true },
+            enabled = hasCustomOrder,
+            modifier = Modifier.fillMaxWidth().padding(top = 12.dp).heightIn(min = 48.dp),
+        ) { Text(stringResource(R.string.reset_scene_order)) }
     }
     if (showForgetConfirm) {
         AlertDialog(
@@ -196,6 +220,23 @@ fun SetupScreen(viewModel: AppViewModel) {
             },
             dismissButton = {
                 TextButton(onClick = { showForgetConfirm = false }) { Text(stringResource(R.string.cancel)) }
+            },
+        )
+    }
+    if (showResetConfirm) {
+        AlertDialog(
+            onDismissRequest = { showResetConfirm = false },
+            title = { Text(stringResource(R.string.reset_scene_order_confirm_title)) },
+            text = { Text(stringResource(R.string.reset_scene_order_confirm_message)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    showResetConfirm = false; viewModel.resetSceneOrder()
+                }) {
+                    Text(stringResource(R.string.reset_scene_order))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetConfirm = false }) { Text(stringResource(R.string.cancel)) }
             },
         )
     }
