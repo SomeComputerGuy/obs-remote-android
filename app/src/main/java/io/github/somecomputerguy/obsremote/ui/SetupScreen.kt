@@ -40,7 +40,8 @@ import io.github.somecomputerguy.obsremote.data.ObsUrl
 fun SetupScreen(viewModel: AppViewModel) {
     val saved by viewModel.savedSettings.collectAsStateWithLifecycle()
     val draft by viewModel.draft.collectAsStateWithLifecycle()
-    val initial = draft ?: saved
+    val initial = remember { draft ?: saved }
+    val canReturn = (draft ?: saved) != null
     val authError by viewModel.authError.collectAsStateWithLifecycle()
     var address by rememberSaveable(initial?.url) { mutableStateOf(initial?.url ?: "") }
     var password by remember(initial?.password) { mutableStateOf(initial?.password ?: "") }
@@ -53,7 +54,7 @@ fun SetupScreen(viewModel: AppViewModel) {
         if (normalized == null) addressError = invalidAddress
         else { addressError = null; viewModel.connectFromSetup(normalized, password) }
     }
-    BackHandler(enabled = saved != null) { viewModel.cancelSetup() }
+    BackHandler(enabled = canReturn) { viewModel.cancelSetup() }
     val columnModifier = Modifier.fillMaxSize().systemBarsPadding().imePadding()
         .verticalScroll(rememberScrollState()).padding(24.dp)
     Column(columnModifier) {
@@ -94,11 +95,13 @@ fun SetupScreen(viewModel: AppViewModel) {
             onClick = onConnect,
             modifier = Modifier.fillMaxWidth().padding(top = 20.dp).heightIn(min = 48.dp),
         ) { Text(stringResource(R.string.connect)) }
-        if (saved != null) {
+        if (canReturn) {
             OutlinedButton(
                 onClick = { viewModel.cancelSetup() },
                 modifier = Modifier.fillMaxWidth().padding(top = 12.dp).heightIn(min = 48.dp),
             ) { Text(stringResource(R.string.cancel)) }
+        }
+        if (saved != null) {
             TextButton(
                 onClick = { showForgetConfirm = true },
                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp).heightIn(min = 48.dp),
@@ -111,7 +114,10 @@ fun SetupScreen(viewModel: AppViewModel) {
             title = { Text(stringResource(R.string.forget_server_confirm_title)) },
             text = { Text(stringResource(R.string.forget_server_confirm_message)) },
             confirmButton = {
-                TextButton(onClick = { showForgetConfirm = false; viewModel.forget() }) {
+                TextButton(onClick = {
+                    showForgetConfirm = false; viewModel.forget()
+                    address = ""; password = ""; addressError = null; showPassword = false
+                }) {
                     Text(stringResource(R.string.forget))
                 }
             },
