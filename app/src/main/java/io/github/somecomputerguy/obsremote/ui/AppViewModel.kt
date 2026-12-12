@@ -31,14 +31,8 @@ internal fun screenshotSampleSize(srcWidth: Int, srcHeight: Int, requestedWidth:
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val manager: ConnectionManager = ConnectionManager.get(application)
-    private val saved0 = manager.savedSettings.value
-    private val draft0 = manager.draft.value
-    private val conn0 = manager.connection.value
-    private val target0 = draft0 ?: saved0
-    private val failedAuthMessage = (conn0 as? ConnectionState.Failed)?.takeIf { it.authFailed }?.message
-    private val _screen = MutableStateFlow(
-        if (target0 == null || target0.passwordUnreadable || failedAuthMessage != null) UiScreen.Setup else UiScreen.Main,
-    )
+    // Placeholder only: MainActivity shows no screen until settingsLoaded, and the collector below decides on that first true.
+    private val _screen = MutableStateFlow<UiScreen>(UiScreen.Setup)
     val screen: StateFlow<UiScreen> = _screen.asStateFlow()
     val savedSettings = manager.savedSettings
     val draft = manager.draft
@@ -49,30 +43,22 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val settingsLoaded = manager.settingsLoaded
     private val _preview = MutableStateFlow<ImageBitmap?>(null)
     val preview: StateFlow<ImageBitmap?> = _preview.asStateFlow()
-    private val _setupAddress = MutableStateFlow(target0?.url ?: "")
-    private val _setupPassword = MutableStateFlow(target0?.password ?: "")
+    private val _setupAddress = MutableStateFlow("")
+    private val _setupPassword = MutableStateFlow("")
     val setupAddress: StateFlow<String> = _setupAddress.asStateFlow()
     val setupPassword: StateFlow<String> = _setupPassword.asStateFlow()
     private val _previewStale = MutableStateFlow(false)
     val previewStale: StateFlow<Boolean> = _previewStale.asStateFlow()
-    private val _authError = MutableStateFlow<String?>(
-        when {
-            failedAuthMessage != null && isPasswordAuthError(failedAuthMessage) -> failedAuthMessage
-            draft0 == null && saved0?.passwordUnreadable == true -> string(R.string.password_unreadable)
-            else -> null
-        },
-    )
+    private val _authError = MutableStateFlow<String?>(null)
     val authError: StateFlow<String?> = _authError.asStateFlow()
-    private val _formError = MutableStateFlow<String?>(
-        if (failedAuthMessage != null && !isPasswordAuthError(failedAuthMessage)) failedAuthMessage else null,
-    )
+    private val _formError = MutableStateFlow<String?>(null)
     val formError: StateFlow<String?> = _formError.asStateFlow()
     private val _snackbar = Channel<String>(Channel.BUFFERED)
     val snackbarEvents: Flow<String> = _snackbar.receiveAsFlow()
     private val foreground = MutableStateFlow(false)
     private var previewWidthPx = 640
     private var previewJob: Job? = null
-    private var screenDecided = manager.settingsLoaded.value
+    private var screenDecided = false
     private var lastProgramScene: String? = null
 
     init {
@@ -81,8 +67,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 if (!loaded || screenDecided) return@collect
                 screenDecided = true
                 seedSetupForm()
+                val conn = manager.connection.value
+                val failedAuth = (conn as? ConnectionState.Failed)?.takeIf { it.authFailed }?.message
+                if (failedAuth != null && isPasswordAuthError(failedAuth)) _authError.value = failedAuth
+                else if (manager.draft.value == null && manager.savedSettings.value?.passwordUnreadable == true) _authError.value = string(R.string.password_unreadable)
+                if (failedAuth != null && !isPasswordAuthError(failedAuth)) _formError.value = failedAuth
                 if (initialScreen() == UiScreen.Main) _screen.value = UiScreen.Main
-                if (manager.draft.value == null && manager.savedSettings.value?.passwordUnreadable == true) _authError.value = string(R.string.password_unreadable)
                 if (foreground.value) onStart()
             }
         }
