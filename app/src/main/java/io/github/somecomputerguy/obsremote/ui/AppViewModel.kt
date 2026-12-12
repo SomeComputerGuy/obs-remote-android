@@ -36,7 +36,7 @@ internal fun screenshotSampleSize(srcWidth: Int, srcHeight: Int, requestedWidth:
 private fun sampledPixels(srcWidth: Int, srcHeight: Int, sample: Int): Long =
     ((srcWidth + sample - 1) / sample).toLong() * ((srcHeight + sample - 1) / sample)
 
-internal fun cleanServerText(text: String): String = text.replace(Regex("\\s+"), " ").trim().take(200)
+internal fun cleanServerText(text: String): String = text.replace(Regex("[\\s\\p{C}]+"), " ").trim().take(200)
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val manager: ConnectionManager = ConnectionManager.get(application)
@@ -69,6 +69,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val foreground = MutableStateFlow(false)
     @Volatile private var previewWidthPx = 640
     private var previewJob: Job? = null
+    private var sceneSwitchJob: Job? = null
     private var screenDecided = false
     private var enteredForegroundOnce = false
     private var wasStopped = false
@@ -84,7 +85,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 val failedAuth = (conn as? ConnectionState.Failed)?.takeIf { it.authFailed }?.message
                 if (failedAuth != null && isPasswordAuthError(failedAuth)) _authError.value = failedAuth
                 else if (manager.draft.value == null && manager.savedSettings.value?.passwordUnreadable == true) _authError.value = string(R.string.password_unreadable)
-                if (failedAuth != null && !isPasswordAuthError(failedAuth)) _formError.value = failedAuth
+                if (failedAuth != null && !isPasswordAuthError(failedAuth)) _formError.value = cleanServerText(failedAuth)
                 if (initialScreen() == UiScreen.Main) _screen.value = UiScreen.Main
                 if (foreground.value) onStart()
             }
@@ -103,7 +104,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             _screen.value = UiScreen.Setup
                             previewJob?.cancel()
                         } else {
-                            _formError.value = conn.message
+                            _formError.value = cleanServerText(conn.message)
                             previewJob?.cancel()
                         }
                     }
@@ -111,7 +112,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         _preview.value = null
                         previewJob?.cancel()
                     }
-                    is ConnectionState.Connecting -> _preview.value = null
+                    is ConnectionState.Connecting -> { _preview.value = null; previewJob?.cancel() }
                 }
             }
         }
@@ -161,25 +162,25 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setSetupPassword(value: String) { _setupPassword.value = value; clearAuthError(); _formError.value = null }
 
+    private fun consumeAutoEnsure() { enteredForegroundOnce = true; wasStopped = false }
+
     fun onStart() {
         foreground.value = true
         if (!manager.settingsLoaded.value || !screenDecided) return
         val target = manager.draft.value ?: manager.savedSettings.value
         if (target == null) {
-            enteredForegroundOnce = true; wasStopped = false
+            consumeAutoEnsure()
             _screen.value = UiScreen.Setup
             return
         }
-        val mayEnsure = mayAutoEnsureOnStart(enteredForegroundOnce, wasStopped)
-        enteredForegroundOnce = true; wasStopped = false
         if (_screen.value == UiScreen.Main) {
             if (target.passwordUnreadable) {
                 _screen.value = UiScreen.Setup
                 _authError.value = string(R.string.password_unreadable); _formError.value = null
             } else if (manager.connection.value is ConnectionState.Connected) {
-                if (mayEnsure) manager.refresh()
-            } else if (mayEnsure) {
-                manager.ensureConnected()
+                if (mayAutoEnsureOnStart(enteredForegroundOnce, wasStopped)) { consumeAutoEnsure(); manager.refresh() }
+            } else if (mayAutoEnsureOnStart(enteredForegroundOnce, wasStopped)) {
+                consumeAutoEnsure(); manager.ensureConnected()
             }
         }
         startPreviewLoop()
@@ -194,14 +195,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun connectFromSetup(url: String, password: String) {
         _authError.value = null; _formError.value = null
-        _preview.value = null
+        _preview.value = null; previewJob?.cancel(); consumeAutoEnsure()
         _screen.value = UiScreen.Main
         manager.connectFromSetup(url, password)
         startPreviewLoop()
     }
 
     fun openSettings() {
-        _preview.value = null; _previewStale.value = false
+        _preview.value = null; _previewStale.value = false; previewJob?.cancel()
         _screen.value = UiScreen.Setup
     }
 
@@ -210,11 +211,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun cancelSetup() {
-        val before = manager.connection.value
-        val savedFailed = savedCredentialsFailed(before, manager.draft.value, manager.savedSettings.value)
         manager.cancelDraft()
-        if (savedFailed) {
-            (before as? ConnectionState.Failed)?.message?.let { setAuthFailure(it) }
+        val conn = manager.connection.value
+        if (savedCredentialsFailed(conn, manager.draft.value, manager.savedSettings.value)) {
+            (conn as? ConnectionState.Failed)?.message?.let { setAuthFailure(it) }
             _screen.value = UiScreen.Setup
             return
         }
@@ -229,7 +229,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             _authError.value = string(R.string.password_unreadable); _formError.value = null
             return
         }
-        val conn = manager.connection.value
         if (conn is ConnectionState.Failed && conn.authFailed) {
             setAuthFailure(conn.message)
             _screen.value = UiScreen.Setup
@@ -237,6 +236,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         _authError.value = null; _formError.value = null
         _screen.value = UiScreen.Main
+        if (mayAutoEnsureOnStart(enteredForegroundOnce, wasStopped)) when (manager.connection.value) {
+            is ConnectionState.Connected -> { consumeAutoEnsure(); manager.refresh() }
+            is ConnectionState.Connecting -> consumeAutoEnsure()
+            else -> { consumeAutoEnsure(); manager.ensureConnected() }
+        }
         startPreviewLoop()
     }
 
@@ -255,22 +259,23 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearAuthError() { _authError.value = null }
 
-    fun reportNotificationDenied() { _snackbar.trySend(string(R.string.notification_denied)) }
+    fun reportNotificationDenied() { viewModelScope.launch { _snackbar.send(string(R.string.notification_denied)) } }
 
-    fun requeueSnackbar(message: String) { _snackbar.trySend(message) }
+    fun requeueSnackbar(message: String) { viewModelScope.launch { _snackbar.send(message) } }
 
     fun reportPreviewWidth(px: Int) {
         previewWidthPx = previewRequestWidth(px, previewWidthPx)
     }
 
     fun setProgramScene(name: String) {
-        viewModelScope.launch {
+        sceneSwitchJob?.cancel()
+        sceneSwitchJob = viewModelScope.launch {
             try {
                 manager.setProgramScene(name)
             } catch (e: CancellationException) { throw e
-            } catch (e: ObsRequestException) { _snackbar.trySend(cleanServerText(e.message ?: string(R.string.obs_rejected)))
-            } catch (e: IllegalStateException) { _snackbar.trySend(cleanServerText(e.message ?: string(R.string.not_connected)))
-            } catch (e: Exception) { _snackbar.trySend(cleanServerText(e.message ?: string(R.string.scene_switch_failed))) }
+            } catch (e: ObsRequestException) { _snackbar.send(cleanServerText(e.message ?: string(R.string.obs_rejected)))
+            } catch (e: IllegalStateException) { _snackbar.send(cleanServerText(e.message ?: string(R.string.not_connected)))
+            } catch (e: Exception) { _snackbar.send(cleanServerText(e.message ?: string(R.string.scene_switch_failed))) }
         }
     }
 
@@ -313,7 +318,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         } catch (e: Exception) { null }
                         scene to if (bytes == null) null else decodeBounded(bytes, width)
                     }
-                    val scene = frame.first ?: break
+                    val scene = frame.first
                     val current = previewJob === loopJob
                     var published = false
                     val bmp = frame.second
@@ -321,17 +326,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         _preview.value = bmp
                         published = true
                         backoffMs = 100L; lastGoodAt = System.nanoTime(); _previewStale.value = false; unavailableAnnounced = false
-                    } else if (current && (System.nanoTime() - lastGoodAt) / 1_000_000 >= 3_000L) {
+                    } else if (scene != null && current && (System.nanoTime() - lastGoodAt) / 1_000_000 >= 3_000L) {
                         _previewStale.value = true
-                        if (_preview.value == null && !unavailableAnnounced) {
-                            unavailableAnnounced = true
-                            _snackbar.trySend(string(R.string.no_preview))
-                        }
+                        if (_preview.value == null && !unavailableAnnounced && _snackbar.trySend(string(R.string.no_preview)).isSuccess) unavailableAnnounced = true
                     }
                     delay(backoffMs)
                     if (!published && current) backoffMs = (backoffMs * 2).coerceAtMost(2_000L)
                 }
-            } finally { if (previewJob === loopJob) previewJob = null }
+            } finally { if (previewJob === loopJob) { previewJob = null; if (previewActive()) startPreviewLoop() } }
         }
         previewJob = loopJob; loopJob.start()
     }

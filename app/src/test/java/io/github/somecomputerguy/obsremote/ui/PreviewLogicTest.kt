@@ -44,5 +44,12 @@ class PreviewLogicTest {
         assertEquals("", cleanServerText(" \n "))
         assertEquals("x".repeat(200), cleanServerText("x".repeat(500)))
         assertEquals("short", cleanServerText("short"))
+        assertEquals("a b", cleanServerText("a‮\u0001b"))
+    }
+
+    @Test fun passwordAuthErrorsAreExactLiterals() {
+        assertTrue(isPasswordAuthError("Wrong password"))
+        assertTrue(isPasswordAuthError("Password required"))
+        assertTrue(!isPasswordAuthError("wrong password"))
     }
 }

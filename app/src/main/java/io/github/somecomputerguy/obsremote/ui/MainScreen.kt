@@ -28,8 +28,6 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -206,7 +204,7 @@ private fun SceneGrid(scenes: List<String>, programScene: String?, enabled: Bool
                     color = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
                     contentColor = if (enabled) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
                     shape = MaterialTheme.shapes.medium,
-                    modifier = buttonModifier.semantics(mergeDescendants = true) { selected = true; role = Role.RadioButton; stateDescription = liveText },
+                    modifier = buttonModifier.semantics(mergeDescendants = true) { selected = true; stateDescription = liveText },
                 ) {
                     Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
