@@ -70,6 +70,8 @@ import io.github.somecomputerguy.obsremote.net.PhoneConnectionType
 import io.github.somecomputerguy.obsremote.net.PhoneNetwork
 import io.github.somecomputerguy.obsremote.net.PhoneNetworkObserver
 import io.github.somecomputerguy.obsremote.net.isDifferentNetwork
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 internal fun settingsSaveDirty(address: String, password: String, baseUrl: String?, basePassword: String?, passwordUnreadable: Boolean): Boolean =
@@ -133,6 +135,7 @@ fun SettingsScreen(viewModel: AppViewModel) {
     val passwordFocus = remember { FocusRequester() }
     val addressBringIntoView = remember { BringIntoViewRequester() }
     val scope = rememberCoroutineScope()
+    var bringIntoViewJob by remember { mutableStateOf<Job?>(null) }
     val invalidAddress = stringResource(R.string.invalid_address)
     val holdDelayErrorText = stringResource(R.string.hold_delay_error)
     val previewIntervalErrorText = stringResource(R.string.preview_interval_error)
@@ -143,13 +146,19 @@ fun SettingsScreen(viewModel: AppViewModel) {
         val normalized = ObsUrl.normalize(viewModel.settingsAddress.value)
         if (normalized == null) {
             addressError = invalidAddress
-            scope.launch { addressBringIntoView.bringIntoView() }
+            bringIntoViewJob?.cancel()
+            bringIntoViewJob = scope.launch {
+                try { addressBringIntoView.bringIntoView() }
+                catch (e: CancellationException) { throw e }
+                catch (e: IllegalStateException) { }
+            }
         } else { addressError = null; viewModel.saveFromSettings(normalized, viewModel.settingsPassword.value) }
     }
     BackHandler(enabled = !scan.showScanner) { viewModel.closeSettings() }
     QrScanHost(scan) { s ->
         viewModel.setSettingsAddress(s.url); viewModel.setSettingsPassword(s.password); addressError = null
     }
+    LaunchedEffect(scan.showScanner) { if (scan.showScanner) bringIntoViewJob?.cancel() }
     if (scan.showScanner) return
     Scaffold(topBar = {
         TopAppBar(

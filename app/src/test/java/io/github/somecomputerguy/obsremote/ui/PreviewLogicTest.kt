@@ -160,6 +160,16 @@ class PreviewLogicTest {
         assertTrue(!nextPendingSaveRoute(route = false, conn = ConnectionState.Connected))
     }
 
+    @Test fun pendingSaveClearOnDisconnectedGatedBySaveGeneration() {
+        // The stale-clear disconnect recorded against the current save must not clear it,
+        // whether the collector processes it before or after the save re-asserts pendingSave.
+        assertFalse(shouldClearPendingSaveOnDisconnected(pendingGen = 3, staleClearGen = 3))
+        // No stale-clear recorded, or one from an older save attempt: a plain disconnect clears.
+        assertTrue(shouldClearPendingSaveOnDisconnected(pendingGen = 3, staleClearGen = 0))
+        assertTrue(shouldClearPendingSaveOnDisconnected(pendingGen = 4, staleClearGen = 3))
+        assertTrue(shouldClearPendingSaveOnDisconnected(pendingGen = 0, staleClearGen = 0))
+    }
+
     @Test fun authFailureRoutesToSetupOnlyFromMainWithoutSaved() {
         assertTrue(shouldRouteAuthFailureToSetup(UiScreen.Main, savedExists = false))
         assertTrue(!shouldRouteAuthFailureToSetup(UiScreen.Main, savedExists = true))
@@ -204,6 +214,19 @@ class PreviewLogicTest {
         assertEquals(3_000L, previewStaleThresholdMs(1000))
         assertEquals(4_000L, previewStaleThresholdMs(1500))
         assertEquals(11_000L, previewStaleThresholdMs(5000))
+    }
+
+    @Test fun previewPredecessorWaitIsBounded() {
+        val startNs = 1_000_000_000L
+        assertFalse(previewPredecessorWaitTimedOut(startNs, startNs, PREVIEW_PREDECESSOR_WAIT_MS))
+        assertFalse(previewPredecessorWaitTimedOut(startNs, startNs + PREVIEW_PREDECESSOR_WAIT_MS * 1_000_000L - 1, PREVIEW_PREDECESSOR_WAIT_MS))
+        assertTrue(previewPredecessorWaitTimedOut(startNs, startNs + PREVIEW_PREDECESSOR_WAIT_MS * 1_000_000L, PREVIEW_PREDECESSOR_WAIT_MS))
+        assertTrue(previewPredecessorWaitTimedOut(startNs, startNs + 60_000L * 1_000_000L, PREVIEW_PREDECESSOR_WAIT_MS))
+    }
+
+    @Test fun previewSuccessorStartsStaleOnlyOverAnExistingFrame() {
+        assertTrue(previewStaleAtLoopStart(hasFrame = true))
+        assertFalse(previewStaleAtLoopStart(hasFrame = false))
     }
 
     @Test fun previewWaitUsesIntervalAfterGoodFrameAndFloorsBackoff() {

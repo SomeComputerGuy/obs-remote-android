@@ -38,4 +38,10 @@ class ConnectionServiceLogicTest {
         assertTrue(notificationPostStale(3L, "t", "f", 3L, "t", "f2", false))
         assertTrue(notificationPostStale(3L, "t", "f", 3L, "t", "f", true))
     }
+    @Test fun activeNotificationIdDetectedAmongOthers() {
+        assertTrue(isNotificationActive(listOf(1, 7, 9), 1))
+        assertTrue(isNotificationActive(listOf(7, 1), 1))
+        assertFalse(isNotificationActive(listOf(7, 9), 1))
+        assertFalse(isNotificationActive(emptyList(), 1))
+    }
 }

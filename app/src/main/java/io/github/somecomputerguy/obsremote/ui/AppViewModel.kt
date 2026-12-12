@@ -69,6 +69,12 @@ internal fun nextPendingSaveRoute(route: Boolean, conn: ConnectionState): Boolea
     else -> route
 }
 
+// The Disconnected from a save attempt's own stale-auth clear must not clear that attempt's
+// _pendingSave, whenever the collector happens to process it relative to the re-assert: only
+// a clear recorded against the current save generation is exempt.
+internal fun shouldClearPendingSaveOnDisconnected(pendingGen: Int, staleClearGen: Int): Boolean =
+    !(staleClearGen != 0 && staleClearGen == pendingGen)
+
 internal fun shouldRouteAuthFailureToSetup(screen: UiScreen, savedExists: Boolean): Boolean =
     screen == UiScreen.Main && !savedExists
 
@@ -78,6 +84,15 @@ internal fun shouldClearPreviewOnProgramChange(previous: String?, next: String?)
     next != null && previous != next
 
 internal fun previewStaleThresholdMs(intervalMs: Int): Long = maxOf(3_000L, 2L * intervalMs + 1_000L)
+
+internal const val PREVIEW_PREDECESSOR_WAIT_MS = 5_000L
+
+internal fun previewPredecessorWaitTimedOut(startedNs: Long, nowNs: Long, timeoutMs: Long): Boolean =
+    nowNs - startedNs >= timeoutMs * 1_000_000L
+
+// A successor loop starting over a frame from its predecessor is showing a frozen frame
+// until it publishes its own: stale from the start, cleared only on publish.
+internal fun previewStaleAtLoopStart(hasFrame: Boolean): Boolean = hasFrame
 
 internal fun previewWaitMs(published: Boolean, backoffMs: Long, intervalMs: Int): Long =
     if (published) intervalMs.toLong() else maxOf(backoffMs, intervalMs.toLong())
@@ -165,6 +180,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     // Serializes connect/disconnect/retry/forget intent so a queued job rechecks intent at run
     // time and a later intent's manager call always lands after an earlier job's.
     private val managerDispatcher = Dispatchers.Default.limitedParallelism(1)
+    // Capped at one: a switch parked in a blocking send holds only this slot, so abandoned
+    // switches can never park more shared IO threads; later ones queue (and cancel) here.
+    private val switchDispatcher = Dispatchers.IO.limitedParallelism(1)
     @Volatile private var intentSeq = 0
     @Volatile private var tapSeq = 0
     private var screenDecided = false
@@ -179,6 +197,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     // shown once, Save re-enables after an edit); this one routes the attempt's eventual
     // Connected from Settings to Main. Written from the manager dispatcher too (re-assert).
     @Volatile private var pendingSaveRoute = false
+    // Generation of the current _pendingSave attempt, and the generation whose stale-auth
+    // clear disconnect is exempt from clearing it (set just before that disconnect).
+    @Volatile private var pendingSaveGen = 0
+    @Volatile private var staleClearSaveGen = 0
 
     init {
         viewModelScope.launch {
@@ -199,6 +221,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             manager.connection.collect { conn ->
                 val route = pendingSaveRoute
                 pendingSaveRoute = nextPendingSaveRoute(route, conn)
+                if (conn !is ConnectionState.Disconnected) staleClearSaveGen = 0
                 when (conn) {
                     is ConnectionState.Connected -> {
                         _authError.value = null; _formError.value = null
@@ -231,7 +254,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                     is ConnectionState.Disconnected -> {
-                        _pendingSave.value = false
+                        if (shouldClearPendingSaveOnDisconnected(pendingSaveGen, staleClearSaveGen)) _pendingSave.value = false
+                        staleClearSaveGen = 0
                         _preview.value = null
                         previewJob?.cancel()
                         val edited = if (_screen.value == UiScreen.Settings) settingsEdited else setupEdited
@@ -259,15 +283,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             manager.events.collect { snackbarQueue.enqueue(it) }
         }
-        // Conflated channel keeps only the latest queued tap. Each switch runs on IO in its own
-        // job and is bounded-joined: a blocking send parked forever cannot wedge this consumer,
-        // while a normally completing switch still finishes before the next is sent (tap order).
+        // Conflated channel keeps only the latest queued tap. Each switch runs on the capped
+        // switch dispatcher in its own job and is bounded-joined: a blocking send parked forever
+        // cannot wedge this consumer or park more threads, while a normally completing switch
+        // still finishes before the next is sent (tap order).
         viewModelScope.launch {
             while (true) {
                 val (name, gen) = sceneSwitches.receive()
                 if (!intentStillCurrent(gen, tapSeq)) continue
                 // ObsClient.request() does a blocking socket send before suspending; keep it off Main.
-                val job = viewModelScope.launch(Dispatchers.IO) {
+                val job = viewModelScope.launch(switchDispatcher) {
                     try { manager.setProgramScene(name) }
                     catch (e: CancellationException) { throw e
                     } catch (e: ObsRequestException) { if (intentStillCurrent(gen, tapSeq)) snackbarQueue.enqueue(cleanServerText(e.message ?: string(R.string.obs_rejected)))
@@ -388,14 +413,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _preview.value = null; previewJob?.cancel(); consumeAutoEnsure()
         val gen = ++intentSeq; tapSeq++; switchJob?.cancel()
         _pendingSave.value = true; pendingSaveRoute = true
+        val saveGen = ++pendingSaveGen
         viewModelScope.launch(managerDispatcher) {
             if (!intentStillCurrent(gen, intentSeq)) return@launch
-            if (hasStaleAuthFailure()) manager.disconnectByUser()
+            if (hasStaleAuthFailure()) { staleClearSaveGen = saveGen; manager.disconnectByUser() }
             if (!intentStillCurrent(gen, intentSeq)) return@launch
             manager.connectFromSetup(url, password)
             // The stale-clear disconnect may have raced the Disconnected collector clearing
-            // pendingSave; re-assert it for this attempt once the connect has started.
-            if (intentStillCurrent(gen, intentSeq)) { _pendingSave.value = true; pendingSaveRoute = true }
+            // pendingSave; re-assert it for this attempt once the connect has started. The
+            // generation gate above also exempts that disconnect whenever it is processed.
+            if (intentStillCurrent(gen, intentSeq) && saveGen == pendingSaveGen) { _pendingSave.value = true; pendingSaveRoute = true }
         }
     }
 
@@ -547,9 +574,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 // Wait (suspending, holding no IO thread) until a cancelled predecessor parked in
                 // screenshot()'s blocking send actually finishes, instead of proceeding after one
                 // bounded join and stranding this loop's IO thread entering sendLock behind it.
-                // Identity/active checks stop the wait if this loop is itself superseded.
+                // The wait is bounded: past the deadline this loop proceeds anyway (its screenshot
+                // then waits on sendLock) rather than waiting forever. Identity/active checks stop
+                // the wait if this loop is itself superseded. _previewStale stays set over the
+                // predecessor's frame until this loop publishes (see startPreviewLoop below).
                 val prev = old
-                while (prev != null && prev.isActive && isActive && previewJob === loopJob && previewActive()) {
+                val waitStartedNs = System.nanoTime()
+                while (prev != null && prev.isActive && isActive && previewJob === loopJob && previewActive() &&
+                    !previewPredecessorWaitTimedOut(waitStartedNs, System.nanoTime(), PREVIEW_PREDECESSOR_WAIT_MS)) {
                     if (withTimeoutOrNull(500L) { prev.join() } != null) break
                 }
                 while (isActive && previewJob === loopJob && previewActive()) {
@@ -585,7 +617,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } finally { if (previewJob === loopJob) { previewJob = null; if (shouldRestartPreviewLoop(isActive, previewActive())) startPreviewLoop() } }
         }
-        _previewStale.value = false
+        _previewStale.value = previewStaleAtLoopStart(_preview.value != null)
         previewJob = loopJob; loopJob.start()
     }
 }

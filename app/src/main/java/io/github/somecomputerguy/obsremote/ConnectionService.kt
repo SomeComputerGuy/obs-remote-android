@@ -15,6 +15,7 @@ internal fun sessionFingerprintFor(url: String?): String =
     MessageDigest.getInstance("SHA-256").digest((url ?: "").toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
 internal fun notificationPostStale(capturedToken: Long, capturedText: String, capturedFingerprint: String, currentToken: Long, currentText: String, currentFingerprint: String, stopped: Boolean): Boolean =
     stopped || capturedToken != currentToken || capturedText != currentText || capturedFingerprint != currentFingerprint
+internal fun isNotificationActive(activeIds: List<Int>, notificationId: Int): Boolean = notificationId in activeIds
 private data class SessionSnapshot(val token: Long, val fingerprint: String, val text: String)
 class ConnectionService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -56,9 +57,15 @@ class ConnectionService : Service() {
                         if (notificationPostStale(snap.token, snap.text, snap.fingerprint, cur.token, cur.text, cur.fingerprint, stopped)) return@collect
                         posted = try {
                             val nm = getSystemService(NotificationManager::class.java)
-                            if (nm?.activeNotifications?.any { it.id == NOTIFICATION_ID } == true) nm.notify(NOTIFICATION_ID, notification)
+                            // activeNotifications is a blocking binder call: keep it (and the
+                            // id scan) off the main thread that handles startForeground deadlines.
+                            val alreadyPosted = withContext(Dispatchers.IO) {
+                                isNotificationActive(nm?.activeNotifications?.map { it.id } ?: emptyList(), NOTIFICATION_ID)
+                            }
+                            if (alreadyPosted) nm?.notify(NOTIFICATION_ID, notification)
                             else startForegroundWith(notification)
                             true
+                        } catch (e: CancellationException) { throw e
                         } catch (e: Exception) { Log.w(TAG, "notification post failed", e); false }
                         if (posted) { lastText = snap.text; lastFingerprint = snap.fingerprint; lastToken = snap.token }
                         else if (attempt < 3) delay(500)
