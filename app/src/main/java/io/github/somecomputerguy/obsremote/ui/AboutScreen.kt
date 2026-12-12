@@ -5,11 +5,13 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.annotation.RawRes
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -43,6 +45,8 @@ internal val OSS_DEPENDENCIES = listOf(
     OssDependency("ZXing Core", "3.5.3", "https://github.com/zxing/zxing"),
 )
 
+internal fun tryOpenLink(start: () -> Unit): Boolean = try { start(); true } catch (e: ActivityNotFoundException) { false }
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AboutScreen(onBack: () -> Unit) {
@@ -52,12 +56,12 @@ fun AboutScreen(onBack: () -> Unit) {
     LaunchedEffect(Unit) { if (version == null) version = withContext(Dispatchers.IO) { appVersion(context) } }
     var license by rememberSaveable { mutableStateOf<String?>(null) }
     fun open(url: String) {
-        try { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } catch (e: ActivityNotFoundException) { }
+        if (!tryOpenLink { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }) Toast.makeText(context, "No browser found", Toast.LENGTH_LONG).show()
     }
     Scaffold(topBar = {
         TopAppBar(
             title = { Text(stringResource(R.string.about_title)) },
-            navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, stringResource(R.string.about_back)) } },
+            navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.about_back)) } },
         )
     }) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp)) {
