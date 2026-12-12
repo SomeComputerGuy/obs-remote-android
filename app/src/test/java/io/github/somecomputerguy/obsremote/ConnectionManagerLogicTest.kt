@@ -18,10 +18,24 @@ class ConnectionManagerLogicTest {
         assertEquals("OBS Remote: 192.168.1.10 - Connecting…", notificationLine("192.168.1.10", null, ConnectionState.Connecting))
         assertEquals("OBS Remote: 192.168.1.10 - Reconnecting…", notificationLine("192.168.1.10", null, ConnectionState.Disconnected))
         assertEquals("OBS Remote: 192.168.1.10 - Reconnecting…", notificationLine("192.168.1.10", null, ConnectionState.Failed("x", false)))
+        assertEquals("OBS Remote: 192.168.1.10 - Connecting…", notificationLine("192.168.1.10", null, ConnectionState.Connected))
+    }
+    @Test fun notificationSceneTextCapsAndFlattens() {
+        assertEquals("Gameplay", notificationSceneText("Gameplay"))
+        assertEquals("a b c", notificationSceneText("a\nb\tc"))
+        assertEquals("a b", notificationSceneText("a\u0001b"))
+        val long = notificationSceneText("x".repeat(200))
+        assertTrue(long.length <= 60)
+        assertTrue(long.endsWith("…"))
+        val line = notificationLine("h", "y".repeat(200), ConnectionState.Connected)
+        assertFalse(line.contains("\n"))
+        assertTrue(line.length <= "OBS Remote: h - ".length + 60)
     }
     @Test fun hostExtraction() {
         assertEquals("192.168.1.10", hostOfUrl("ws://192.168.1.10:4455"))
         assertEquals("obs.local", hostOfUrl("wss://obs.local"))
+        assertEquals(":4455", hostOfUrl("ws://:4455"))
+        assertEquals("plain", hostOfUrl("plain"))
     }
     @Test fun retryStillValidRejectsAbandonedDraft() {
         val draft = ConnectionSettings("ws://b:4455", "pw")

@@ -24,10 +24,11 @@ class ConnectionService : Service() {
     }
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_DISCONNECT) { manager.disconnectByUser(); stopSelf() }
-        else { val text = currentText(); startForegroundWith(buildNotification(text), text) }
+        else { val text = currentText(); startForegroundWith(buildNotification(text), text); if (!manager.shouldBeConnected.value) stopSelf() }
         return START_NOT_STICKY
     }
     override fun onDestroy() {
+        manager.onServiceDestroyed()
         scope.cancel()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) stopForeground(STOP_FOREGROUND_REMOVE)
         else @Suppress("DEPRECATION") stopForeground(true)
