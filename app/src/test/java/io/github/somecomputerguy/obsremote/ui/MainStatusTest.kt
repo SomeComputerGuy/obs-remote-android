@@ -43,6 +43,25 @@ class MainStatusTest {
         assertEquals(PlaceholderKind.Empty, t.preview)
     }
 
+    @Test fun passwordAuthFailureBannerHasNoRetry() {
+        // Retry replays the identical saved credentials and must fail again; only Settings helps.
+        for (msg in listOf("Wrong password", "Password required")) {
+            val t = texts(ConnectionState.Failed(msg, true), should = true)
+            assertEquals(BannerKind.FailedDetail, t.banner)
+            assertEquals(msg, t.bannerDetail)
+            assertTrue(!t.bannerRetry)
+        }
+        // Kicked (authFailed but not a password error) and unreachable keep Retry.
+        assertTrue(texts(ConnectionState.Failed("OBS ended this session (kicked). Tap Retry to connect again.", true), should = true).bannerRetry)
+        assertTrue(texts(ConnectionState.Failed("Can't connect: refused", false), should = true).bannerRetry)
+        assertTrue(texts(ConnectionState.Failed("Timed out connecting to h:4455", false), should = true).bannerRetry)
+        // Wanted-reconnect banner (Disconnected) keeps its immediate Retry too.
+        assertTrue(texts(ConnectionState.Disconnected, should = true).bannerRetry)
+        // No banner: flag irrelevant/false.
+        assertTrue(!texts(ConnectionState.Connecting, should = true).bannerRetry)
+        assertTrue(!texts(ConnectionState.Connected, should = true).bannerRetry)
+    }
+
     @Test fun unreadablePasswordReplacesConnectBanner() {
         val t = texts(ConnectionState.Disconnected, should = false, unreadable = true)
         assertTrue(t.passwordUnreadableBanner)

@@ -146,6 +146,20 @@ class PreviewLogicTest {
         assertTrue(!shouldRouteConnectedToMain(UiScreen.About, pendingSave = false, hasTarget = true))
     }
 
+    @Test fun pendingSaveRouteSurvivesNonAuthRetriesUntilResolved() {
+        // Settings Save while OBS is down: first failure is non-auth, manager keeps retrying.
+        assertTrue(nextPendingSaveRoute(route = true, conn = ConnectionState.Failed("Can't connect: refused", authFailed = false)))
+        assertTrue(nextPendingSaveRoute(route = true, conn = ConnectionState.Connecting))
+        assertTrue(nextPendingSaveRoute(route = true, conn = ConnectionState.Disconnected))
+        // Resolved or terminal: route ends.
+        assertTrue(!nextPendingSaveRoute(route = true, conn = ConnectionState.Connected))
+        assertTrue(!nextPendingSaveRoute(route = true, conn = ConnectionState.Failed("Wrong password", authFailed = true)))
+        assertTrue(!nextPendingSaveRoute(route = true, conn = ConnectionState.Failed("OBS ended this session (kicked). Tap Retry to connect again.", authFailed = true)))
+        // No attempt pending: stays unset.
+        assertTrue(!nextPendingSaveRoute(route = false, conn = ConnectionState.Failed("Can't connect: refused", authFailed = false)))
+        assertTrue(!nextPendingSaveRoute(route = false, conn = ConnectionState.Connected))
+    }
+
     @Test fun authFailureRoutesToSetupOnlyFromMainWithoutSaved() {
         assertTrue(shouldRouteAuthFailureToSetup(UiScreen.Main, savedExists = false))
         assertTrue(!shouldRouteAuthFailureToSetup(UiScreen.Main, savedExists = true))

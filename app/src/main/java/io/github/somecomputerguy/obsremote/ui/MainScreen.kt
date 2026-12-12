@@ -143,7 +143,9 @@ fun MainScreen(viewModel: AppViewModel) {
                             color = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
                             maxLines = 3, overflow = TextOverflow.Ellipsis,
                         )
-                        TextButton(onClick = { viewModel.retry() }, Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.retry)) }
+                        if (texts.bannerRetry) {
+                            TextButton(onClick = { viewModel.retry() }, Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.retry)) }
+                        }
                         TextButton(onClick = { viewModel.openSettings() }, Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.settings)) }
                     }
                 }
@@ -289,6 +291,7 @@ internal data class MainStatusTexts(
     val status: StatusKind,
     val banner: BannerKind,
     val bannerDetail: String?,
+    val bannerRetry: Boolean,
     val userDisconnected: Boolean,
     val passwordUnreadableBanner: Boolean,
     val empty: PlaceholderKind,
@@ -319,10 +322,15 @@ internal fun mainStatusTexts(
         else -> BannerKind.None
     }
     val connected = connection is ConnectionState.Connected
+    // Retrying replays the identical credentials, so for a password-auth failure it can only
+    // fail the same way; Settings (fix the password) is the only productive action. Kicked
+    // and unreachable failures keep Retry.
+    val passwordAuthFailed = (connection as? ConnectionState.Failed)?.let { it.authFailed && isPasswordAuthError(it.message) } == true
     return MainStatusTexts(
         status = status,
         banner = banner,
         bannerDetail = (connection as? ConnectionState.Failed)?.takeIf { banner == BannerKind.FailedDetail }?.message,
+        bannerRetry = banner != BannerKind.None && !passwordAuthFailed,
         userDisconnected = !unreadableBanner && !shouldBeConnected && hasTarget && connection is ConnectionState.Disconnected,
         passwordUnreadableBanner = unreadableBanner,
         empty = when {
