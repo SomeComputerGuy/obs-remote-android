@@ -47,26 +47,31 @@ class ObsClient(
     private var refreshJob: Job? = null
     private var refreshDirty = false
     private var refreshInitial = false
+    private var collectionChanging = false
     private val pending = ConcurrentHashMap<String, CompletableDeferred<JSONObject>>()
 
     fun connect(url: String, password: String) {
         val gen: Int
         val old: WebSocket?
+        val toFail: List<CompletableDeferred<JSONObject>>
         synchronized(lock) {
             generation++
             gen = generation
             terminalLatch = false
             identified = false
+            collectionChanging = false
             eventVersion = 0L
             refreshJob?.cancel()
             refreshJob = null
             old = socket
             socket = null
+            toFail = pending.values.toList()
+            pending.clear()
+            _scenes.value = SceneState()
+            _connection.value = ConnectionState.Connecting
         }
         old?.cancel()
-        failPending("Connection closed")
-        _scenes.value = SceneState()
-        _connection.value = ConnectionState.Connecting
+        toFail.forEach { it.completeExceptionally(ObsRequestException(-1, "Connection closed")) }
         val request = try {
             Request.Builder()
                 .url(url)
@@ -113,6 +118,7 @@ class ObsClient(
 
     fun disconnect() {
         val ws: WebSocket?
+        val toFail: List<CompletableDeferred<JSONObject>>
         synchronized(lock) {
             generation++
             terminalLatch = false
@@ -121,11 +127,13 @@ class ObsClient(
             refreshJob = null
             ws = socket
             socket = null
+            toFail = pending.values.toList()
+            pending.clear()
+            _scenes.value = SceneState()
+            _connection.value = ConnectionState.Disconnected
         }
         ws?.close(1000, "Client disconnecting")
-        failPending("Disconnected")
-        _scenes.value = SceneState()
-        _connection.value = ConnectionState.Disconnected
+        toFail.forEach { it.completeExceptionally(ObsRequestException(-1, "Disconnected")) }
     }
 
     fun refresh() {
@@ -168,6 +176,7 @@ class ObsClient(
         synchronized(lock) {
             val s = socket
             if (s == null || _connection.value !is ConnectionState.Connected) throw IllegalStateException("Not connected")
+            if (collectionChanging) throw ObsRequestException(-1, "Scene collection changing")
             ws = s
             pending[id] = deferred
         }
@@ -206,15 +215,26 @@ class ObsClient(
     }
 
     private suspend fun refreshLoop(gen: Int) {
+        var failures = 0
         while (true) {
             val initial = synchronized(lock) { refreshInitial }
             try {
                 refreshScenes(gen, if (initial) initialLoadTimeoutMs else requestTimeoutMs)
+                failures = 0
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                val stale = synchronized(lock) { gen != generation || terminalLatch }
-                if (initial && !stale) failInitialLoad(gen, e)
+                val (stale, paused) = synchronized(lock) {
+                    (gen != generation || terminalLatch || _connection.value !is ConnectionState.Connected) to collectionChanging
+                }
+                if (initial && !stale && !paused) {
+                    failInitialLoad(gen, e)
+                } else if (!stale) {
+                    failures++
+                    val myJob = currentCoroutineContext()[Job]
+                    synchronized(lock) { if (refreshJob === myJob) refreshDirty = true }
+                    delay(when (failures) { 1 -> 1_000L; 2 -> 2_000L; 3 -> 5_000L; else -> 10_000L })
+                }
             }
             val myJob = currentCoroutineContext()[Job]
             val again = synchronized(lock) {
@@ -413,7 +433,17 @@ class ObsClient(
                         _scenes.update { it.copy(scenes = names) }
                     }
                 }
-                "SceneCreated", "SceneRemoved", "SceneNameChanged", "CurrentSceneCollectionChanged" -> {
+                "CurrentSceneCollectionChanging" -> {
+                    collectionChanging = true
+                    eventVersion++
+                    _scenes.value = SceneState()
+                }
+                "CurrentSceneCollectionChanged" -> {
+                    collectionChanging = false
+                    eventVersion++
+                    launchRefresh(gen, initial = false)
+                }
+                "SceneCreated", "SceneRemoved", "SceneNameChanged" -> {
                     eventVersion++
                     launchRefresh(gen, initial = false)
                 }

@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
+import okio.ByteString
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -30,6 +31,8 @@ import org.junit.Test
 import java.io.IOException
 import java.net.ServerSocket
 import java.util.Base64
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 private fun sceneArray(scenes: List<Pair<String, Int>>): JSONArray {
     val arr = JSONArray()
@@ -50,6 +53,7 @@ private class FakeObs(
     var screenshotBytes: ByteArray = byteArrayOf(10, 20, 30, 40, 50, -1, 0, 127),
     var expectedAuthentication: String? = null,
     var failSceneList: Boolean = false,
+    var failNextSceneLists: Int = 0,
     var sendHello: Boolean = true,
     var screenshotData: String? = null,
     var screenshotFail: Boolean = false,
@@ -136,7 +140,8 @@ private class FakeObs(
             "GetSceneList" -> {
                 sceneListRequests++
                 if (sceneListRequests == 2) secondSceneListReceived.complete(Unit)
-                if (failSceneList) {
+                if (failSceneList || failNextSceneLists > 0) {
+                    if (failNextSceneLists > 0) failNextSceneLists--
                     respond(ws, type, id, ok = false, code = 600, comment = "boom")
                 } else {
                     val resp = JSONObject()
@@ -190,6 +195,16 @@ private class FakeObs(
         val d = JSONObject().put("eventType", type).put("eventIntent", 4).put("eventData", eventData)
         ws.send(JSONObject().put("op", 5).put("d", d).toString())
     }
+}
+
+private class GatedWs(val real: WebSocket, val gate: CountDownLatch?, val entered: CountDownLatch) : WebSocket {
+    @Volatile var cancelled = false
+    override fun request() = real.request()
+    override fun queueSize() = real.queueSize()
+    override fun send(text: String) = real.send(text)
+    override fun send(bytes: ByteString) = real.send(bytes)
+    override fun close(code: Int, reason: String?) = real.close(code, reason)
+    override fun cancel() { cancelled = true; entered.countDown(); gate?.await(5, TimeUnit.SECONDS); real.cancel() }
 }
 
 class ObsClientTest {
@@ -629,5 +644,72 @@ class ObsClientTest {
         delay(300)
         assertEquals(requests, fake.sceneListRequests)
         assertEquals(ConnectionState.Disconnected, client.connection.value)
+    }
+
+    @Test
+    fun staleConnectTailCannotFailNewerConnection() = runBlocking {
+        val fake1 = FakeObs()
+        val fake2 = FakeObs(holdSceneListResponse = true)
+        val gate = CountDownLatch(1)
+        val entered = CountDownLatch(1)
+        val wrappers = mutableListOf<GatedWs>()
+        val http = object : OkHttpClient() {
+            override fun newWebSocket(request: Request, listener: WebSocketListener): WebSocket {
+                lateinit var w: GatedWs
+                val forward = object : WebSocketListener() {
+                    override fun onOpen(ws: WebSocket, r: Response) = listener.onOpen(w, r)
+                    override fun onMessage(ws: WebSocket, t: String) = listener.onMessage(w, t)
+                    override fun onClosing(ws: WebSocket, c: Int, r: String) = listener.onClosing(w, c, r)
+                    override fun onClosed(ws: WebSocket, c: Int, r: String) = listener.onClosed(w, c, r)
+                    override fun onFailure(ws: WebSocket, t: Throwable, r: Response?) = listener.onFailure(w, t, r)
+                }
+                w = GatedWs(super.newWebSocket(request, forward), if (wrappers.isEmpty()) gate else null, entered)
+                    .also { wrappers += it }
+                return w
+            }
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        scopes += scope
+        val client = ObsClient(scope, http).also { clients += it }
+        val url1 = startServer(fake1)
+        val url2 = startServer(fake2)
+        client.connect(url1, "testpassword")
+        awaitConnected(client)
+        awaitScenes(client) { it.scenes.isNotEmpty() }
+        val stale = async(Dispatchers.Default) { client.connect(url2, "testpassword") }
+        assertTrue(entered.await(5, TimeUnit.SECONDS))
+        client.connect(url2, "testpassword")
+        withTimeout(5_000) { fake2.sceneListReceived.await() }
+        gate.countDown()
+        stale.await()
+        fake2.releaseHeldSceneList()
+        val state = awaitScenes(client) { it.scenes.isNotEmpty() }
+        assertEquals(listOf("Scene C", "Scene B", "Scene A"), state.scenes)
+        assertTrue(client.connection.value is ConnectionState.Connected)
+        assertFalse(wrappers[1].cancelled)
+    }
+
+    @Test
+    fun collectionChangingPausesRequestsAndChangedRefreshRetries() = runBlocking {
+        val fake = FakeObs()
+        val client = newClient()
+        client.connect(startServer(fake), "testpassword")
+        awaitConnected(client)
+        awaitScenes(client) { it.programScene == "Scene B" }
+        fake.scenes = listOf("New A" to 0, "New B" to 1)
+        fake.programScene = "New A"
+        fake.sendEvent("CurrentSceneCollectionChanging", JSONObject().put("sceneCollectionName", "New"))
+        assertEquals(SceneState(), awaitScenes(client) { it == SceneState() })
+        val listRequests = fake.sceneListRequests
+        assertNull(client.screenshot("Scene B", 640))
+        assertNull(fake.lastScreenshot)
+        try { client.setProgramScene("Scene A"); fail("expected ObsRequestException") }
+        catch (e: ObsRequestException) { assertEquals("Scene collection changing", e.message) }
+        assertEquals(listRequests, fake.sceneListRequests)
+        fake.failNextSceneLists = 1
+        fake.sendEvent("CurrentSceneCollectionChanged", JSONObject().put("sceneCollectionName", "New"))
+        val state = awaitScenes(client) { it.scenes == listOf("New B", "New A") }
+        assertEquals("New A", state.programScene)
+        assertArrayEquals(fake.screenshotBytes, client.screenshot("New A", 640))
     }
 }
