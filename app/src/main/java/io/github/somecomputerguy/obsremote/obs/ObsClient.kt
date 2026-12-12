@@ -11,6 +11,8 @@ import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 sealed interface ConnectionState {
     data object Disconnected : ConnectionState
@@ -68,7 +70,10 @@ class ObsClient(
     private var malformedStreak = 0
     @Volatile private var currentUrl: String = ""
     private val readerDispatcher = Dispatchers.Default.limitedParallelism(1)
-    private val pending = ConcurrentHashMap<String, Pair<Int, CompletableDeferred<JSONObject>>>()
+    private val readerBacklogFrames = AtomicInteger(0)
+    private val readerBacklogChars = AtomicLong(0)
+    private val sendGate = Any()
+    private val pending = ConcurrentHashMap<String, Triple<Int, CompletableDeferred<JSONObject>, String>>()
     private var rawSceneNames: Map<String, String> = emptyMap()
     private var programRawName: String? = null
     private var programEventVersion = 0L
@@ -190,10 +195,10 @@ class ObsClient(
             clearScenesLocked()
             _connection.value = ConnectionState.Disconnected
         }
-        try { ws?.close(1000, "Client disconnecting") } catch (t: Throwable) { } finally {
-            try { ws?.cancel() } catch (t: Throwable) { }
-            toFail.forEach { it.completeExceptionally(ObsRequestException(-1, "Disconnected")) }
-        }
+        // Graceful close only (OkHttp cancels after its close timeout if unanswered); cancel just when the close could not be enqueued.
+        val closed = try { ws?.close(1000, "Client disconnecting") == true } catch (t: Throwable) { false }
+        if (ws != null && !closed) { try { ws.cancel() } catch (t: Throwable) { } }
+        toFail.forEach { it.completeExceptionally(ObsRequestException(-1, "Disconnected")) }
     }
 
     fun refresh() {
@@ -255,22 +260,25 @@ class ObsClient(
                 if (data != null) d.put("requestData", data)
                 payload = JSONObject().put("op", 6).put("d", d).toString()
             } catch (e: Error) { throw ObsRequestException(-1, "Send failed") }
-            pending[id] = gen to deferred
+            pending[id] = Triple(gen, deferred, type)
             s
         }
-        // Revalidate at the send point under lock (the lock that flips collectionChanging), then send
-        // outside any lock so a parked send cannot stall the reader thread or queued callers.
-        // (disconnect/connect cancel the socket instead, so a send racing them returns false, never delivery).
-        synchronized(lock) {
-            if (callerJob?.isActive == false) { pending.remove(id); throw CancellationException("Cancelled") }
-            val bad = when {
-                socket !== sock || generation != gen || _connection.value !is ConnectionState.Connected -> "Connection closed"
-                collectionChanging -> "Scene collection changing"
-                else -> null
+        // Revalidate and send under sendGate (the gate the collection-changing flip takes first), so a
+        // request is either enqueued before that flip is processed or refused after it, never sent into a
+        // collection change OBS must not receive requests during. Disconnect/connect cancel the socket and
+        // never take this gate, so a parked send cannot block them.
+        val sent = synchronized(sendGate) {
+            synchronized(lock) {
+                if (callerJob?.isActive == false) { pending.remove(id); throw CancellationException("Cancelled") }
+                val bad = when {
+                    socket !== sock || generation != gen || _connection.value !is ConnectionState.Connected -> "Connection closed"
+                    collectionChanging -> "Scene collection changing"
+                    else -> null
+                }
+                if (bad != null) { pending.remove(id); throw ObsRequestException(-1, bad) }
             }
-            if (bad != null) { pending.remove(id); throw ObsRequestException(-1, bad) }
+            try { sock.send(payload) } catch (e: Exception) { false } catch (e: Error) { pending.remove(id); throw ObsRequestException(-1, "Send failed") }
         }
-        val sent = try { sock.send(payload) } catch (e: Exception) { false } catch (e: Error) { pending.remove(id); throw ObsRequestException(-1, "Send failed") }
         if (!sent) {
             pending.remove(id)
             throw ObsRequestException(-1, "Send failed")
@@ -284,6 +292,23 @@ class ObsClient(
             throw ObsRequestException(-1, "Timed out")
         } finally {
             pending.remove(id)
+        }
+    }
+
+    private fun enqueueReader(gen: Int, chars: Long, task: () -> Unit) {
+        val frames = readerBacklogFrames.incrementAndGet()
+        val total = readerBacklogChars.addAndGet(chars)
+        if (frames > MAX_QUEUED_FRAMES || total > MAX_QUEUED_CHARS) {
+            readerBacklogFrames.decrementAndGet()
+            readerBacklogChars.addAndGet(-chars)
+            malformedFrame(gen, failNow = true)?.also { failPending("Invalid message", gen); it.cancel() }
+            return
+        }
+        scope.launch(readerDispatcher) {
+            try { task() } finally {
+                readerBacklogFrames.decrementAndGet()
+                readerBacklogChars.addAndGet(-chars)
+            }
         }
     }
 
@@ -558,15 +583,22 @@ class ObsClient(
         }
 
         override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-            malformedFrame(gen, failNow = true)?.also { failPending("Invalid message", gen); it.cancel() }
+            if (synchronized(lock) { gen != generation || terminalLatch }) return
+            enqueueReader(gen, bytes.size.toLong()) {
+                malformedFrame(gen, failNow = true)?.also { failPending("Invalid message", gen); it.cancel() }
+            }
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) {
-            // Parse/hash/sort off the OkHttp reader thread, serially, so message order is preserved.
-            scope.launch(readerDispatcher) { handleTextMessage(webSocket, text) }
+            // Drop stale/terminal generations and bound the backlog synchronously, before queueing,
+            // so retained server input cannot grow past the parse speed. Parsing stays off this thread.
+            if (synchronized(lock) { gen != generation || terminalLatch }) return
+            enqueueReader(gen, text.length.toLong()) { handleTextMessage(webSocket, text) }
         }
 
         private fun handleTextMessage(webSocket: WebSocket, text: String) {
+            // Stale generations queued before a reconnect are dropped here, before any parsing.
+            synchronized(lock) { if (gen != generation || terminalLatch) return }
             if (text.length > MAX_FRAME_CHARS) {
                 var deferred: CompletableDeferred<JSONObject>? = null
                 if (text.length <= MAX_EXEMPT_FRAME_CHARS) {
@@ -581,23 +613,25 @@ class ObsClient(
                         }
                     }
                 } else {
-                    // Above the exempt cap: locate a pending screenshot by cheap string scan (no full parse of the huge frame).
-                    val typeIdx = text.indexOf("GetSourceScreenshot")
-                    if (typeIdx >= 0) {
-                        val ridKey = text.indexOf("\"requestId\"", typeIdx)
-                        if (ridKey >= 0) {
-                            var i = ridKey + "\"requestId\"".length
-                            while (i < text.length && (text[i] == ' ' || text[i] == ':' || text[i] == '\t')) i++
-                            if (i < text.length && text[i] == '"') {
-                                val end = text.indexOf('"', i + 1)
-                                if (end > i + 1) {
-                                    deferred = synchronized(lock) {
-                                        val p = pending[text.substring(i + 1, end)]
-                                        if (p != null && p.first == gen) { pending.remove(text.substring(i + 1, end)); p.second } else null
-                                    }
+                    // Above the exempt cap: scan every "requestId" in the frame (key order is not
+                    // guaranteed; real OBS emits requestId before requestType) for a pending screenshot.
+                    var searchFrom = 0
+                    while (deferred == null) {
+                        val ridKey = text.indexOf("\"requestId\"", searchFrom)
+                        if (ridKey < 0) break
+                        var i = ridKey + "\"requestId\"".length
+                        while (i < text.length && (text[i] == ' ' || text[i] == ':' || text[i] == '\t')) i++
+                        if (i < text.length && text[i] == '"') {
+                            val end = text.indexOf('"', i + 1)
+                            if (end > i + 1) {
+                                val rid = text.substring(i + 1, end)
+                                deferred = synchronized(lock) {
+                                    val p = pending[rid]
+                                    if (p != null && p.first == gen && p.third == "GetSourceScreenshot") { pending.remove(rid); p.second } else null
                                 }
                             }
                         }
+                        searchFrom = ridKey + 1
                     }
                 }
                 if (deferred != null) {
@@ -640,14 +674,16 @@ class ObsClient(
                 if (canAuth && capturedPassword.isNotEmpty() && !s.isNullOrEmpty() && s.length <= MAX_AUTH_CHARS && !c.isNullOrEmpty() && c.length <= MAX_AUTH_CHARS) preAuth = authResponse(capturedPassword, s, c)
             }
             if (msg.optInt("op", -1) == 5 && d.optString("eventType") == "CurrentSceneCollectionChanging") {
-                // Flip under lock (the lock sends validate under); no send lock is held across a send.
-                synchronized(lock) {
-                    if (gen != generation || terminalLatch) return
-                    malformedStreak = 0
-                    if (!identified) return
-                    collectionChanging = true
-                    eventVersion++
-                    clearScenesLocked()
+                // Flip under sendGate then lock (the order sends take), so no send can slip in after it.
+                synchronized(sendGate) {
+                    synchronized(lock) {
+                        if (gen != generation || terminalLatch) return
+                        malformedStreak = 0
+                        if (!identified) return
+                        collectionChanging = true
+                        eventVersion++
+                        clearScenesLocked()
+                    }
                 }
                 return
             }
@@ -691,40 +727,50 @@ class ObsClient(
             }
         }
 
+        // Lifecycle callbacks go through the same serial queue as text frames, so a close/failure
+        // is handled only after every frame received before it has been processed (wire order).
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-            val handled = synchronized(lock) {
-                if (gen != generation || terminalLatch) false else {
-                    handleClose(code, reason)
-                    true
+            enqueueReader(gen, 0) {
+                val handled = synchronized(lock) {
+                    if (gen != generation || terminalLatch) false else {
+                        handleClose(code, reason)
+                        true
+                    }
                 }
-            }
-            if (handled) {
-                failPending("Connection closed", gen)
-                try { webSocket.close(code, reason) } catch (e: Exception) { }
+                if (handled) {
+                    failPending("Connection closed", gen)
+                    try { webSocket.close(code, reason) } catch (e: Exception) { }
+                }
             }
         }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-            val handled = synchronized(lock) {
-                if (gen != generation || terminalLatch) false else {
-                    handleClose(code, reason)
-                    true
+            enqueueReader(gen, 0) {
+                val handled = synchronized(lock) {
+                    if (gen != generation || terminalLatch) false else {
+                        handleClose(code, reason)
+                        true
+                    }
                 }
+                if (handled) failPending("Connection closed", gen)
             }
-            if (handled) failPending("Connection closed", gen)
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-            val detail = redacted(t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName, capturedUrl)
-            synchronized(lock) {
-                if (gen != generation || terminalLatch) return
-                terminalLatch = true
-                identified = false
-                socket = null
-                clearScenesLocked()
-                _connection.value = ConnectionState.Failed("Can't connect to ${hostPortFor(capturedUrl)}: $detail", false)
+            enqueueReader(gen, 0) {
+                val detail = redacted(t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName, capturedUrl)
+                val live = synchronized(lock) {
+                    if (gen != generation || terminalLatch) false else {
+                        terminalLatch = true
+                        identified = false
+                        socket = null
+                        clearScenesLocked()
+                        _connection.value = ConnectionState.Failed("Can't connect to ${hostPortFor(capturedUrl)}: $detail", false)
+                        true
+                    }
+                }
+                if (live) failPending("Connection failed", gen)
             }
-            failPending("Connection failed", gen)
         }
 
         private fun onHello(d: JSONObject, preAuth: String?): HelloAction? {
@@ -828,6 +874,8 @@ class ObsClient(
         internal const val MAX_EXEMPT_FRAME_CHARS = 8_065_536
         internal const val MAX_B64_CHARS = 8_000_000
         internal const val MAX_AUTH_CHARS = 1024
+        internal const val MAX_QUEUED_FRAMES = 32
+        internal const val MAX_QUEUED_CHARS = 16_000_000L
         private val WS_RUN = Regex("\\s+"); private val CTRL_FMT = Regex("[\\p{Cc}\\p{Cf}]"); private val URL_LIKE = Regex("""\S+://\S+""")
 
         private fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
