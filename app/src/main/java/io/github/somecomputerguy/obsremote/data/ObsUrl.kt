@@ -30,7 +30,7 @@ object ObsUrl {
             ':' in hostPort -> hostPort.substringAfterLast(':')
             else -> null
         }
-        if (portText != null && (portText.isEmpty() || !portText.all(Char::isDigit) || (portText.toIntOrNull() ?: 0) !in 1..65535)) return null
+        if (portText != null && (portText.isEmpty() || !portText.all { it in '0'..'9' } || (portText.toIntOrNull() ?: 0) !in 1..65535)) return null
         val hasExplicitPort = portText != null
 
         val effectivePort = when {
