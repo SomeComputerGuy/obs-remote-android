@@ -68,15 +68,4 @@ class NetworkInfoTest {
         assertFalse(isDifferentNetwork("192.168.1.42", 24, "WSS://192.168.2.10"))
         assertTrue(isDifferentNetwork("192.168.1.42", 24, "WS://192.168.2.10"))
     }
-
-    @Test fun normalizeSsidCases() {
-        assertEquals("HomeNet", normalizeSsid("\"HomeNet\""))
-        assertEquals("HomeNet", normalizeSsid("HomeNet"))
-        assertEquals("My Net", normalizeSsid(" \"My Net\" "))
-        assertNull(normalizeSsid(null))
-        assertNull(normalizeSsid(""))
-        assertNull(normalizeSsid("\"\""))
-        assertNull(normalizeSsid("<unknown ssid>"))
-        assertNull(normalizeSsid("\"<unknown ssid>\""))
-    }
 }

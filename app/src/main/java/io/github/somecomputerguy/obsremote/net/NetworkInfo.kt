@@ -72,35 +72,6 @@ fun isDifferentNetwork(phoneIpv4: String?, phonePrefixLength: Int?, obsUrlOrHost
     return (phone and mask) != (obs and mask)
 }
 
-fun normalizeSsid(raw: String?): String? {
-    var value = raw?.trim() ?: return null
-    if (value.length >= 2 && value.first() == '"' && value.last() == '"') value = value.substring(1, value.length - 1).trim()
-    if (value.isEmpty() || value.equals("<unknown ssid>", ignoreCase = true)) return null
-    return value
-}
-
-fun isLocationEnabled(context: Context): Boolean {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-        val manager = context.getSystemService(android.location.LocationManager::class.java)
-        return manager?.isLocationEnabled == true
-    }
-    @Suppress("DEPRECATION")
-    return Settings.Secure.getInt(context.contentResolver, Settings.Secure.LOCATION_MODE, Settings.Secure.LOCATION_MODE_OFF) != Settings.Secure.LOCATION_MODE_OFF
-}
-
-fun readWifiSsid(context: Context): String? {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        val manager = context.getSystemService(ConnectivityManager::class.java) ?: return null
-        val network = manager.activeNetwork ?: return null
-        val info = manager.getNetworkCapabilities(network)?.transportInfo as? WifiInfo ?: return null
-        return normalizeSsid(info.ssid)
-    }
-    @Suppress("DEPRECATION")
-    val wifi = context.applicationContext.getSystemService(WifiManager::class.java) ?: return null
-    @Suppress("DEPRECATION")
-    return normalizeSsid(wifi.connectionInfo?.ssid)
-}
-
 class PhoneNetworkObserver(context: Context) {
     private val appContext = context.applicationContext
     private val connectivity = appContext.getSystemService(ConnectivityManager::class.java)

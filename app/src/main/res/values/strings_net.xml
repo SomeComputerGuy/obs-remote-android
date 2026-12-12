@@ -6,11 +6,6 @@
     <string name="net_this_phone_mobile_ip">This phone: Mobile data · %1$s</string>
     <string name="net_this_phone_mobile">This phone: Mobile data</string>
     <string name="net_this_phone_none">This phone: No network</string>
-    <string name="net_different_network">Your phone is on a different network than OBS</string>
+    <string name="net_different_network">Your phone may be on a different network than OBS</string>
     <string name="net_wifi_settings">Wi-Fi settings</string>
-    <string name="net_show_name">Show network name</string>
-    <string name="net_name_label">Wi-Fi network: %1$s</string>
-    <string name="net_location_denied">Precise location permission is needed to show the Wi-Fi network name.</string>
-    <string name="net_location_off">Location services are off, so the Wi-Fi network name can\'t be shown.</string>
-    <string name="net_name_unavailable">Wi-Fi network name isn\'t available.</string>
 </resources>
