@@ -19,7 +19,6 @@ class SettingsStore(context: Context) {
             val ivText = prefs.getString(KEY_PW_IV, null)
             val ctText = prefs.getString(KEY_PW_CT, null)
             if (ivText == null || ctText == null) {
-                if (ivText != null || ctText != null) dropCiphertext()
                 ConnectionSettings(url, "")
             } else {
                 try {
@@ -33,7 +32,6 @@ class SettingsStore(context: Context) {
                     val plain = cipher.doFinal(Base64.getDecoder().decode(ctText))
                     ConnectionSettings(url, String(plain, Charsets.UTF_8))
                 } catch (e: Exception) {
-                    dropCiphertext()
                     ConnectionSettings(url, "")
                 }
             }
@@ -43,24 +41,45 @@ class SettingsStore(context: Context) {
     }
 
     fun save(settings: ConnectionSettings) {
-        val editor = prefs.edit().putString(KEY_URL, settings.url)
-        if (settings.password.isEmpty()) {
-            editor.remove(KEY_PW_IV).remove(KEY_PW_CT)
-        } else {
-            val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
-            val iv = cipher.iv
-            val ct = cipher.doFinal(settings.password.toByteArray(Charsets.UTF_8))
-            val encoder = Base64.getEncoder()
-            editor.putString(KEY_PW_IV, encoder.encodeToString(iv))
-            editor.putString(KEY_PW_CT, encoder.encodeToString(ct))
+        try {
+            val editor = prefs.edit().putString(KEY_URL, settings.url)
+            if (settings.password.isEmpty()) {
+                editor.remove(KEY_PW_IV).remove(KEY_PW_CT)
+            } else {
+                val encrypted = try {
+                    encrypt(settings.password)
+                } catch (e: Exception) {
+                    try {
+                        keyStore().deleteEntry(ALIAS)
+                        encrypt(settings.password)
+                    } catch (e: Exception) {
+                        null
+                    }
+                }
+                if (encrypted != null) {
+                    editor.putString(KEY_PW_IV, encrypted.first)
+                    editor.putString(KEY_PW_CT, encrypted.second)
+                } else {
+                    editor.remove(KEY_PW_IV).remove(KEY_PW_CT)
+                }
+            }
+            editor.commit()
+        } catch (e: Exception) {
+            try {
+                prefs.edit().putString(KEY_URL, settings.url)
+                    .remove(KEY_PW_IV).remove(KEY_PW_CT).commit()
+            } catch (e: Exception) {
+                // Best effort: save() must never throw.
+            }
         }
-        // commit(): a rare explicit save that must survive immediate process death.
-        editor.commit()
     }
 
     fun clear() {
-        prefs.edit().clear().commit()
+        try {
+            prefs.edit().clear().commit()
+        } catch (e: Exception) {
+            // Best effort: clear() must never throw.
+        }
         try {
             keyStore().deleteEntry(ALIAS)
         } catch (e: Exception) {
@@ -68,12 +87,13 @@ class SettingsStore(context: Context) {
         }
     }
 
-    private fun dropCiphertext() {
-        try {
-            prefs.edit().remove(KEY_PW_IV).remove(KEY_PW_CT).apply()
-        } catch (e: Exception) {
-            // load() must never throw.
-        }
+    private fun encrypt(password: String): Pair<String, String> {
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+        val encoder = Base64.getEncoder()
+        val iv = encoder.encodeToString(cipher.iv)
+        val ct = encoder.encodeToString(cipher.doFinal(password.toByteArray(Charsets.UTF_8)))
+        return iv to ct
     }
 
     private fun keyStore(): KeyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
