@@ -61,9 +61,18 @@ fun QrScanScreen(onResult: (ConnectionSettings) -> Unit, onClose: () -> Unit, on
         ImageAnalysis.Builder().setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
             .setResolutionSelector(ResolutionSelector.Builder().setResolutionStrategy(ResolutionStrategy(Size(1280, 720), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER)).build()).build().also { useCase ->
                 useCase.setAnalyzer(executor) { image ->
+                    fun escalateDecodeFailure() {
+                        if (shouldEscalateDecodeFailure(geometryFailures.incrementAndGet(), closed.get())) {
+                            val s = scanSession.get(); val g = decodeGeneration.get()
+                            main.execute {
+                                if (shouldReportGeometryFailure(geometryFailures.get(), closed.get(), stopped.get(), scanSession.get() == s, decodeGeneration.get() == g) && handled.compareAndSet(false, true)) { closed.set(true); provider.value?.unbindAll(); onError(false) }
+                            }
+                        }
+                    }
                     try {
-                        val text = if (handled.get() || closed.get() || stopped.get()) null else decodeQr(image, reader, hints)
-                        decodeGeneration.incrementAndGet(); geometryFailures.set(0)
+                        val skipped = handled.get() || closed.get() || stopped.get()
+                        val text = if (skipped) null else decodeQr(image, reader, hints)
+                        if (!skipped) { decodeGeneration.incrementAndGet(); geometryFailures.set(0) }
                         val parsed = text?.let { ObsConnectUri.parse(it) }
                         if (text != null && parsed == null && !notObsShown.get()) main.execute {
                             if (!closed.get() && !stopped.get()) { notObsShown.set(true); notObs = true }
@@ -72,14 +81,9 @@ fun QrScanScreen(onResult: (ConnectionSettings) -> Unit, onClose: () -> Unit, on
                             if (!closed.get() && !stopped.get()) { provider.value?.unbindAll(); onResult(parsed) } else if (!closed.get()) handled.set(false)
                         }
                     } catch (e: FrameGeometryException) {
-                        if (!closed.get() && geometryFailures.incrementAndGet() >= GEOMETRY_FAILURE_LIMIT) {
-                            val s = scanSession.get(); val g = decodeGeneration.get()
-                            main.execute {
-                                if (shouldReportGeometryFailure(geometryFailures.get(), closed.get(), stopped.get(), scanSession.get() == s, decodeGeneration.get() == g) && handled.compareAndSet(false, true)) { closed.set(true); provider.value?.unbindAll(); onError(false) }
-                            }
-                        }
-                    } catch (e: Exception) { Log.w("QrScanScreen", "frame decode failed", e)
-                    } catch (e: OutOfMemoryError) { Log.w("QrScanScreen", "frame decode failed", e) } finally { image.close() }
+                        escalateDecodeFailure()
+                    } catch (e: Exception) { Log.w("QrScanScreen", "frame decode failed", e); escalateDecodeFailure()
+                    } catch (e: OutOfMemoryError) { Log.w("QrScanScreen", "frame decode failed", e); escalateDecodeFailure() } finally { image.close() }
                 }
             }
     }
@@ -136,6 +140,8 @@ internal class FrameGeometryException : Exception()
 internal const val GEOMETRY_FAILURE_LIMIT = 30
 internal fun shouldReportGeometryFailure(failures: Int, closed: Boolean, stopped: Boolean, sessionCurrent: Boolean, generationCurrent: Boolean): Boolean =
     failures >= GEOMETRY_FAILURE_LIMIT && !closed && !stopped && sessionCurrent && generationCurrent
+internal fun shouldEscalateDecodeFailure(failures: Int, closed: Boolean): Boolean =
+    failures >= GEOMETRY_FAILURE_LIMIT && !closed
 private fun decodeQr(image: ImageProxy, reader: QRCodeReader, hints: Map<DecodeHintType, Any>): String? {
     val plane = image.planes.firstOrNull() ?: throw FrameGeometryException()
     val crop = image.cropRect ?: throw FrameGeometryException()
