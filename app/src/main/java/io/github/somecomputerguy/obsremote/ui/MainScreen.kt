@@ -36,7 +36,9 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -102,7 +104,7 @@ fun MainScreen(viewModel: AppViewModel) {
                             statusText, style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.semantics { contentDescription = statusText },
+                            modifier = Modifier.semantics { contentDescription = statusText; liveRegion = LiveRegionMode.Polite },
                         )
                     }
                 },
@@ -137,7 +139,7 @@ fun MainScreen(viewModel: AppViewModel) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             cantConnectText(bannerMessage, stringResource(R.string.cant_connect_prefix)), style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.weight(1f),
+                            color = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
                             maxLines = 3, overflow = TextOverflow.Ellipsis,
                         )
                         TextButton(onClick = { viewModel.retry() }, Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.retry)) }
@@ -150,7 +152,7 @@ fun MainScreen(viewModel: AppViewModel) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             stringResource(R.string.password_unreadable), style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.weight(1f),
+                            color = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
                         )
                         TextButton(onClick = { viewModel.openSettings() }, Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.settings)) }
                     }
@@ -161,7 +163,7 @@ fun MainScreen(viewModel: AppViewModel) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             stringResource(R.string.status_disconnected), style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.weight(1f),
+                            color = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
                         )
                         TextButton(onClick = { viewModel.retry() }, Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.connect)) }
                         TextButton(onClick = { viewModel.openSettings() }, Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.settings)) }

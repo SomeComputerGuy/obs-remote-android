@@ -140,7 +140,7 @@ fun SetupScreen(viewModel: AppViewModel) {
     val address by viewModel.setupAddress.collectAsStateWithLifecycle()
     val password by viewModel.setupPassword.collectAsStateWithLifecycle()
     val setupVisit by viewModel.setupVisit.collectAsStateWithLifecycle()
-    var showPassword by rememberSaveable { mutableStateOf(false) }
+    var showPassword by rememberSaveable(setupVisit) { mutableStateOf(false) }
     var addressError by rememberSaveable(setupVisit) { mutableStateOf<String?>(null) }
     val scan = rememberSaveable(saver = qrScanUiStateSaver) { QrScanUiState() }
     val passwordFocus = remember { FocusRequester() }
