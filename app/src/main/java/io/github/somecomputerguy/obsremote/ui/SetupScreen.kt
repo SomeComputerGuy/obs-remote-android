@@ -43,8 +43,8 @@ fun SetupScreen(viewModel: AppViewModel) {
     val initial = draft ?: saved
     val authError by viewModel.authError.collectAsStateWithLifecycle()
     var address by rememberSaveable(initial?.url) { mutableStateOf(initial?.url ?: "") }
-    var password by rememberSaveable(initial?.password) { mutableStateOf(initial?.password ?: "") }
-    var showPassword by rememberSaveable { mutableStateOf(false) }
+    var password by remember(initial?.password) { mutableStateOf(initial?.password ?: "") }
+    var showPassword by remember { mutableStateOf(false) }
     var addressError by rememberSaveable(initial?.url, initial?.password) { mutableStateOf<String?>(null) }
     var showForgetConfirm by remember { mutableStateOf(false) }
     val invalidAddress = stringResource(R.string.invalid_address)
