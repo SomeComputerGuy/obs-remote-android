@@ -137,6 +137,29 @@ class SettingsStoreTest {
         prefs.map["hold_delay_ms"] = "1001"; assertEquals(500, store.loadHoldDelayMs())
         prefs.map["hold_delay_ms"] = 1; assertEquals(500, store.loadHoldDelayMs())
     }
+    @Test fun parsePreviewIntervalMsCases() {
+        assertNull(parsePreviewIntervalMs("")); assertNull(parsePreviewIntervalMs("99"))
+        assertEquals(100, parsePreviewIntervalMs("100")); assertEquals(5000, parsePreviewIntervalMs("5000"))
+        assertNull(parsePreviewIntervalMs("5001")); assertNull(parsePreviewIntervalMs("abc"))
+        assertEquals(250, parsePreviewIntervalMs(" 250 "))
+    }
+    @Test fun previewDefaultsOnAnd1000WhenUnsetOrCorrupt() {
+        val prefs = FakePrefs(); val store = store(prefs)
+        assertTrue(store.loadPreviewEnabled()); assertEquals(1000, store.loadPreviewIntervalMs())
+        prefs.map["preview_enabled"] = "garbage"; assertTrue(store.loadPreviewEnabled())
+        prefs.map["preview_enabled"] = 1; assertTrue(store.loadPreviewEnabled())
+        prefs.map["preview_interval_ms"] = "garbage"; assertEquals(1000, store.loadPreviewIntervalMs())
+        prefs.map["preview_interval_ms"] = "99"; assertEquals(1000, store.loadPreviewIntervalMs())
+        prefs.map["preview_interval_ms"] = 250; assertEquals(1000, store.loadPreviewIntervalMs())
+    }
+    @Test fun previewRoundTripAndRollback() {
+        val prefs = FakePrefs(); val store = store(prefs)
+        assertTrue(store.savePreviewEnabled(false)); assertFalse(store.loadPreviewEnabled()); assertEquals("false", prefs.map["preview_enabled"])
+        assertTrue(store.savePreviewEnabled(true)); assertTrue(store.loadPreviewEnabled())
+        prefs.commits += listOf(false, true); assertFalse(store.savePreviewEnabled(false)); assertTrue(store.loadPreviewEnabled())
+        assertTrue(store.savePreviewIntervalMs(250)); assertEquals(250, store.loadPreviewIntervalMs()); assertEquals("250", prefs.map["preview_interval_ms"])
+        prefs.commits += listOf(false, true); assertFalse(store.savePreviewIntervalMs(500)); assertEquals(250, store.loadPreviewIntervalMs())
+    }
     @Test fun sceneOrderToleratesNonStringStoredValue() {
         val prefs = FakePrefs(); val store = store(prefs); prefs.map["scene_order:ws://h"] = 42
         assertEquals(emptyList<String>(), store.sceneOrder("ws://h:4455")); assertFalse(store.hasSceneOrder("ws://h:4455"))

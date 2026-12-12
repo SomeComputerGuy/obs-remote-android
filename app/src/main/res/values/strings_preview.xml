@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="preview_enabled_title">Show preview</string>
+    <string name="preview_interval_label">Preview refresh (ms)</string>
+    <string name="preview_interval_error">Enter 100 to 5000</string>
+</resources>

@@ -185,6 +185,28 @@ class PreviewLogicTest {
         assertTrue(!hasStaleAuthFailureState(true, ConnectionState.Disconnected))
     }
 
+    @Test fun previewStaleThresholdScalesWithInterval() {
+        assertEquals(3_000L, previewStaleThresholdMs(100))
+        assertEquals(3_000L, previewStaleThresholdMs(1000))
+        assertEquals(4_000L, previewStaleThresholdMs(1500))
+        assertEquals(11_000L, previewStaleThresholdMs(5000))
+    }
+
+    @Test fun previewWaitUsesIntervalAfterGoodFrameAndFloorsBackoff() {
+        assertEquals(1000L, previewWaitMs(true, 100L, 1000))
+        assertEquals(100L, previewWaitMs(true, 2000L, 100))
+        assertEquals(1000L, previewWaitMs(false, 100L, 1000))
+        assertEquals(2000L, previewWaitMs(false, 2000L, 1000))
+        assertEquals(5000L, previewWaitMs(false, 2000L, 5000))
+    }
+
+    @Test fun previewBackoffDoublesCappedAt2000() {
+        assertEquals(200L, nextPreviewBackoffMs(100L))
+        assertEquals(400L, nextPreviewBackoffMs(200L))
+        assertEquals(2000L, nextPreviewBackoffMs(1500L))
+        assertEquals(2000L, nextPreviewBackoffMs(2000L))
+    }
+
     @Test fun snackbarQueueDropsOldestWhenFull() = runBlocking {
         val q = SnackbarQueue()
         repeat(65) { q.enqueue("m$it") }

@@ -68,6 +68,13 @@ internal fun previewJobBlocksStart(jobActive: Boolean, jobCancelled: Boolean): B
 internal fun shouldClearPreviewOnProgramChange(previous: String?, next: String?): Boolean =
     next != null && previous != next
 
+internal fun previewStaleThresholdMs(intervalMs: Int): Long = maxOf(3_000L, 2L * intervalMs + 1_000L)
+
+internal fun previewWaitMs(published: Boolean, backoffMs: Long, intervalMs: Int): Long =
+    if (published) intervalMs.toLong() else maxOf(backoffMs, intervalMs.toLong())
+
+internal fun nextPreviewBackoffMs(backoffMs: Long): Long = (backoffMs * 2).coerceAtMost(2_000L)
+
 // Bounded join: cancelling the join await returns even when the target job is parked in a
 // blocking call that ignores cancellation, so the caller is never wedged by it. On timeout the
 // job is cancelled so an abandoned switch cannot later apply or add a stale snackbar.
@@ -113,6 +120,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val displayScenes = manager.displayScenes
     val holdMode = manager.holdMode
     val holdDelayMs = manager.holdDelayMs
+    val previewEnabled = manager.previewEnabled
+    val previewIntervalMs = manager.previewIntervalMs
     val hasCustomOrder = manager.hasCustomOrder
     val scenesLoaded = manager.scenesLoaded
     val shouldBeConnected = manager.shouldBeConnected
@@ -478,13 +487,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setHoldMode(enabled: Boolean) = manager.setHoldMode(enabled)
     fun setHoldDelayMs(ms: Int) = manager.setHoldDelayMs(ms)
+    fun setPreviewEnabled(enabled: Boolean) {
+        manager.setPreviewEnabled(enabled)
+        if (!enabled) { _preview.value = null; _previewStale.value = false; previewJob?.cancel() }
+        else startPreviewLoop()
+    }
+    fun setPreviewIntervalMs(ms: Int) = manager.setPreviewIntervalMs(ms)
     fun resetSceneOrder(url: String? = null) = manager.resetSceneOrder(url)
     fun onSceneOrderChanged(ordered: List<String>) = manager.onSceneOrderChanged(ordered)
 
     private fun string(resId: Int): String = getApplication<Application>().getString(resId)
 
     private fun previewActive(): Boolean =
-        foreground.value && _screen.value == UiScreen.Main &&
+        manager.previewEnabled.value && foreground.value && _screen.value == UiScreen.Main &&
             manager.connection.value is ConnectionState.Connected && manager.scenes.value.programScene != null
 
     private fun decodeBounded(bytes: ByteArray, requestedWidth: Int): ImageBitmap? {
@@ -508,7 +523,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             // Fresh single-thread dispatcher per loop: a predecessor parked in screenshot()'s
             // blocking send holds its dispatcher forever, and successors must not queue behind it.
             val dispatcher = Dispatchers.IO.limitedParallelism(1)
-            var backoffMs = 100L
+            var backoffMs = manager.previewIntervalMs.value.toLong()
             var lastGoodAt = System.nanoTime()
             var unavailableAnnounced = false
             try {
@@ -537,13 +552,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     if (bmp != null && current && previewActive() && manager.scenes.value.programScene == scene) {
                         _preview.value = bmp
                         published = true
-                        backoffMs = 100L; lastGoodAt = System.nanoTime(); _previewStale.value = false; unavailableAnnounced = false
-                    } else if (scene != null && current && (System.nanoTime() - lastGoodAt) / 1_000_000 >= 3_000L) {
+                        backoffMs = manager.previewIntervalMs.value.toLong(); lastGoodAt = System.nanoTime(); _previewStale.value = false; unavailableAnnounced = false
+                    } else if (scene != null && current && (System.nanoTime() - lastGoodAt) / 1_000_000 >= previewStaleThresholdMs(manager.previewIntervalMs.value)) {
                         _previewStale.value = true
                         if (_preview.value == null && !unavailableAnnounced) { snackbarQueue.enqueue(string(R.string.no_preview)); unavailableAnnounced = true }
                     }
-                    delay(backoffMs)
-                    if (!published && current) backoffMs = (backoffMs * 2).coerceAtMost(2_000L)
+                    val waitStart = System.nanoTime()
+                    while (isActive && previewJob === loopJob && previewActive()) {
+                        val target = previewWaitMs(published, backoffMs, manager.previewIntervalMs.value)
+                        val elapsed = (System.nanoTime() - waitStart) / 1_000_000
+                        if (elapsed >= target) break
+                        delay(minOf(100L, target - elapsed))
+                    }
+                    if (!published && current) backoffMs = nextPreviewBackoffMs(backoffMs)
                 }
             } finally { if (previewJob === loopJob) { previewJob = null; if (shouldRestartPreviewLoop(isActive, previewActive())) startPreviewLoop() } }
         }
