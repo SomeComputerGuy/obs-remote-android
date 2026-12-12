@@ -16,6 +16,7 @@
     <string name="forget_server_confirm_message">The saved address and password will be deleted from this phone.</string>
     <string name="forget">Forget</string>
     <string name="settings">Settings</string>
+    <string name="more_options">More options</string>
     <string name="retry">Retry</string>
     <string name="status_connecting">Connecting…</string>
     <string name="status_connected">Connected to %1$s</string>
