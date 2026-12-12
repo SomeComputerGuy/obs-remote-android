@@ -72,6 +72,8 @@ class SettingsStore internal constructor(private val prefs: SettingsPrefs, priva
                         newAlias to cipher.encrypt(settings.password, newAlias)
                     } catch (e: Exception) {
                         if (!isBadKeyError(e)) return false
+                        val storedAlias = prefs.getString(KEY_PW_ALIAS)?.takeIf { it == ALIAS || it == ALIAS_ALT }
+                        if (storedAlias != currentAlias && (prefs.getString(KEY_PW_CT) != null || prefs.getString(KEY_PW_IV) != null)) return false
                         try { cipher.deleteEntry(newAlias) } catch (e: Exception) { return false }
                         try { newAlias to cipher.encrypt(settings.password, newAlias) } catch (e: Exception) { return false }
                     }

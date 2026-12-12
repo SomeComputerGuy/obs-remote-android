@@ -132,15 +132,23 @@ class SettingsStoreTest {
         val prefs = FakePrefs(); val cipher = FakeCipher(mutableSetOf("obsr_password", "obsr_password_2")); val store = store(prefs, cipher); assertTrue(store.save(ConnectionSettings("ws://h:4455", "pw")))
         assertEquals(listOf("obsr_password_2", "obsr_password"), cipher.deleted); assertEquals("pw", store.load()?.password)
     }
+    @Test fun saveDoesNotDeleteAlternateKeyHoldingCiphertextWhenAliasMissing() {
+        val prefs = FakePrefs(); val cipher = FakeCipher(mutableSetOf("obsr_password", "obsr_password_2")); val store = store(prefs, cipher)
+        val ct = Base64.getEncoder().encodeToString("obsr_password_2|oldpw".toByteArray())
+        prefs.map["url"] = "ws://h:4455"; prefs.map["pw_iv"] = "iv"; prefs.map["pw_ct"] = ct
+        assertFalse(store.save(ConnectionSettings("ws://h:4455", "newpw")))
+        assertTrue(cipher.deleted.isEmpty()); assertEquals(ct, prefs.map["pw_ct"]); assertFalse(prefs.map.containsKey("pw_alias"))
+        prefs.map["pw_alias"] = "obsr_password_2"; assertEquals("oldpw", store.load()?.password)
+    }
     @Test fun failedSaveRollsBackAndFailedRollbackStillReportsFailure() {
         val prefs = FakePrefs(); val store = store(prefs); val old = ConnectionSettings("ws://old:4455", "oldpw"); assertTrue(store.save(old))
         prefs.commits += listOf(false, true); assertFalse(store.save(ConnectionSettings("ws://new:4455", "newpw"))); assertEquals(old, store.load())
-        prefs.commits += listOf(false, false); assertFalse(store.save(ConnectionSettings("ws://new:4455", "newpw"))); assertEquals(old, store.load())
+        prefs.commits += listOf(false, false, false, false); assertFalse(store.save(ConnectionSettings("ws://new:4455", "newpw"))); assertEquals(old, store.load())
     }
     @Test fun failedClearRollsBackAndFailedRollbackStillReportsFailure() {
         val prefs = FakePrefs(); val store = store(prefs); val old = ConnectionSettings("ws://old:4455", "oldpw"); assertTrue(store.save(old))
         prefs.commits += listOf(false, true); assertFalse(store.clear()); assertEquals(old, store.load())
-        prefs.commits += listOf(false, false); assertFalse(store.clear()); assertEquals(old, store.load())
+        prefs.commits += listOf(false, false, false, false); assertFalse(store.clear()); assertEquals(old, store.load())
     }
     @Test fun emptyPasswordSaveDeletesStoredKeyAndDeleteFailureRollsBack() {
         val prefs = FakePrefs(); val cipher = FakeCipher(); val store = store(prefs, cipher)
