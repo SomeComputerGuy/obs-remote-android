@@ -24,3 +24,7 @@ in Settings.
 ## Testing
 
 Not yet tested on a device.
+
+## License
+
+GPL-3.0. See [LICENSE](LICENSE).
