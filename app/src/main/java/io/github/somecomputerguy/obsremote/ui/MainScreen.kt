@@ -4,8 +4,10 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Settings
@@ -51,6 +53,7 @@ fun MainScreen(viewModel: AppViewModel) {
     val shouldBeConnected by viewModel.shouldBeConnected.collectAsStateWithLifecycle()
     val scenesLoaded by viewModel.scenesLoaded.collectAsStateWithLifecycle()
     val previewStale by viewModel.previewStale.collectAsStateWithLifecycle()
+    val gridState = rememberLazyGridState()
     val host = (draft ?: saved)?.url?.let(::hostOfUrl)
     val statusText = when (val conn = connection) {
         is ConnectionState.Connecting -> stringResource(R.string.status_connecting)
@@ -138,7 +141,7 @@ fun MainScreen(viewModel: AppViewModel) {
                     PreviewPane(sceneState.programScene, viewModel.preview, viewModel::reportPreviewWidth, mod, previewCap, previewStale, previewPlaceholder)
                 }
                 val sceneGrid: @Composable (Modifier) -> Unit = { mod ->
-                    SceneGrid(sceneState.scenes, sceneState.programScene, connection is ConnectionState.Connected, viewModel::setProgramScene, mod, emptyText)
+                    SceneGrid(sceneState.scenes, sceneState.programScene, connection is ConnectionState.Connected, viewModel::setProgramScene, gridState, mod, emptyText)
                 }
                 if (maxWidth > maxHeight) {
                     Row(Modifier.fillMaxSize()) { previewPane(Modifier.weight(1f)); sceneGrid(Modifier.weight(1f)) }
@@ -190,14 +193,14 @@ private fun PreviewPane(
 }
 
 @Composable
-private fun SceneGrid(scenes: List<String>, programScene: String?, enabled: Boolean, onSceneClick: (String) -> Unit, modifier: Modifier = Modifier, emptyText: String = "") {
+private fun SceneGrid(scenes: List<String>, programScene: String?, enabled: Boolean, onSceneClick: (String) -> Unit, gridState: LazyGridState, modifier: Modifier = Modifier, emptyText: String = "") {
     if (scenes.isEmpty()) {
         Box(modifier, contentAlignment = Alignment.Center) {
             Text(emptyText, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         return
     }
-    LazyVerticalGrid(GridCells.Adaptive(140.dp), contentPadding = PaddingValues(12.dp), modifier = modifier) {
+    LazyVerticalGrid(GridCells.Adaptive(140.dp), state = gridState, contentPadding = PaddingValues(12.dp), modifier = modifier) {
         items(scenes, key = { it }) { name ->
             val buttonModifier = Modifier.padding(4.dp).heightIn(min = 48.dp)
             if (name == programScene) {

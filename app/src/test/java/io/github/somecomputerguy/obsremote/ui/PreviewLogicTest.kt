@@ -1,8 +1,12 @@
 package io.github.somecomputerguy.obsremote.ui
 
 import io.github.somecomputerguy.obsremote.obs.ConnectionState
-import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -77,14 +81,28 @@ class PreviewLogicTest {
         assertTrue(shouldApplyFailureToSetup(UiScreen.Main, false))
     }
 
-    @Test fun enqueueSnackbarDropsOldestWhenBufferFull() = runBlocking {
-        val ch = Channel<String>(2)
-        enqueueSnackbar(ch, "a")
-        enqueueSnackbar(ch, "b")
-        enqueueSnackbar(ch, "c")
-        assertEquals("b", ch.receive())
-        assertEquals("c", ch.receive())
-        enqueueSnackbar(ch, "d")
-        assertEquals("d", ch.receive())
+    @Test fun intentStillCurrentRejectsSupersededWork() {
+        assertTrue(intentStillCurrent(3, 3))
+        assertTrue(!intentStillCurrent(3, 4))
+        assertTrue(!intentStillCurrent(3, 2))
+    }
+
+    @Test fun snackbarQueueDropsOldestWhenFull() = runBlocking {
+        val q = SnackbarQueue()
+        repeat(65) { q.enqueue("m$it") }
+        assertEquals("m1", withTimeout(1_000) { q.events.first() })
+    }
+
+    @Test fun snackbarQueueReemitsUntilShownThenNeverReplays() = runBlocking {
+        val q = SnackbarQueue()
+        q.enqueue("a")
+        // Collector cancelled mid-show (app backgrounded): emit never returned, message stays queued.
+        withTimeoutOrNull(150) { q.events.collect { delay(10_000) } }
+        val shown = mutableListOf<String>()
+        val job = launch { q.events.collect { shown.add(it) } }
+        delay(200); job.cancel(); job.join()
+        assertEquals(listOf("a"), shown)
+        // Fully shown: a later collector must not replay it.
+        assertEquals(null, withTimeoutOrNull(200) { q.events.first() })
     }
 }
