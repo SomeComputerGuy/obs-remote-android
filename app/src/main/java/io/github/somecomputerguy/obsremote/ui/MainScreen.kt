@@ -48,6 +48,7 @@ fun MainScreen(viewModel: AppViewModel) {
     val saved by viewModel.savedSettings.collectAsStateWithLifecycle()
     val draft by viewModel.draft.collectAsStateWithLifecycle()
     val shouldBeConnected by viewModel.shouldBeConnected.collectAsStateWithLifecycle()
+    val scenesLoaded by viewModel.scenesLoaded.collectAsStateWithLifecycle()
     val previewStale by viewModel.previewStale.collectAsStateWithLifecycle()
     val host = saved?.url?.let(::hostOf)
     val statusText = when (val conn = connection) {
@@ -64,6 +65,17 @@ fun MainScreen(viewModel: AppViewModel) {
         else -> null
     }
     val userDisconnected = !shouldBeConnected && (draft ?: saved) != null && connection is ConnectionState.Disconnected
+    val emptyText = when {
+        connection is ConnectionState.Connecting -> stringResource(R.string.status_connecting)
+        connection is ConnectionState.Connected && !scenesLoaded -> stringResource(R.string.loading_scenes)
+        connection is ConnectionState.Connected -> stringResource(R.string.no_scenes)
+        else -> stringResource(R.string.not_connected)
+    }
+    val previewPlaceholder = when {
+        connection is ConnectionState.Connecting -> stringResource(R.string.status_connecting)
+        connection is ConnectionState.Connected && !scenesLoaded -> stringResource(R.string.loading_scenes)
+        else -> stringResource(R.string.no_preview)
+    }
     Scaffold(
         topBar = {
             TopAppBar(
@@ -79,6 +91,11 @@ fun MainScreen(viewModel: AppViewModel) {
                     }
                 },
                 actions = {
+                    if (shouldBeConnected) {
+                        TextButton(onClick = { viewModel.disconnect() }, Modifier.heightIn(min = 48.dp)) {
+                            Text(stringResource(R.string.disconnect))
+                        }
+                    }
                     IconButton(onClick = { viewModel.openSettings() }) {
                         Icon(Icons.Default.Settings, contentDescription = stringResource(R.string.settings))
                     }
@@ -114,10 +131,10 @@ fun MainScreen(viewModel: AppViewModel) {
             BoxWithConstraints(Modifier.fillMaxSize()) {
                 val previewCap = if (maxWidth > maxHeight) Dp.Unspecified else maxHeight * 0.45f
                 val previewPane: @Composable (Modifier) -> Unit = { mod ->
-                    PreviewPane(sceneState.programScene, viewModel.preview, viewModel::reportPreviewWidth, mod, previewCap, previewStale)
+                    PreviewPane(sceneState.programScene, viewModel.preview, viewModel::reportPreviewWidth, mod, previewCap, previewStale, previewPlaceholder)
                 }
                 val sceneGrid: @Composable (Modifier) -> Unit = { mod ->
-                    SceneGrid(sceneState.scenes, sceneState.programScene, connection is ConnectionState.Connected, viewModel::setProgramScene, mod)
+                    SceneGrid(sceneState.scenes, sceneState.programScene, connection is ConnectionState.Connected, viewModel::setProgramScene, mod, emptyText)
                 }
                 if (maxWidth > maxHeight) {
                     Row(Modifier.fillMaxSize()) { previewPane(Modifier.weight(1f)); sceneGrid(Modifier.weight(1f)) }
@@ -140,6 +157,7 @@ private fun PreviewPane(
     modifier: Modifier = Modifier,
     maxPreviewHeight: Dp = Dp.Unspecified,
     stale: Boolean = false,
+    placeholder: String = "",
 ) {
     val preview by previewFlow.collectAsStateWithLifecycle()
     val frame = preview
@@ -158,20 +176,20 @@ private fun PreviewPane(
                 if (frame != null) {
                     Image(frame, stringResource(R.string.preview_description), Modifier.fillMaxSize().alpha(if (stale) 0.35f else 1f), contentScale = ContentScale.Fit)
                     if (stale) Text(
-                        "Preview paused", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        stringResource(R.string.preview_paused), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.align(Alignment.Center).background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f)).padding(horizontal = 8.dp, vertical = 4.dp),
                     )
-                } else Text(stringResource(R.string.no_preview), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else Text(placeholder, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
 }
 
 @Composable
-private fun SceneGrid(scenes: List<String>, programScene: String?, enabled: Boolean, onSceneClick: (String) -> Unit, modifier: Modifier = Modifier) {
+private fun SceneGrid(scenes: List<String>, programScene: String?, enabled: Boolean, onSceneClick: (String) -> Unit, modifier: Modifier = Modifier, emptyText: String = "") {
     if (scenes.isEmpty()) {
         Box(modifier, contentAlignment = Alignment.Center) {
-            Text(stringResource(if (enabled) R.string.no_scenes else R.string.not_connected), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(emptyText, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         return
     }

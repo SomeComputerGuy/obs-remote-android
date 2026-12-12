@@ -29,6 +29,8 @@
     <string name="preview_description">Program output preview</string>
     <string name="live">LIVE</string>
     <string name="no_scenes">No scenes</string>
+    <string name="loading_scenes">Loading scenes…</string>
+    <string name="preview_paused">Preview paused</string>
     <string name="scene_switch_failed">Couldn\'t switch scene</string>
     <string name="obs_rejected">OBS rejected the request</string>
     <string name="password_unreadable">The saved password could not be read. Enter it again.</string>

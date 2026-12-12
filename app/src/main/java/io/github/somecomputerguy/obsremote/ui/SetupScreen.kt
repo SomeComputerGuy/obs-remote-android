@@ -41,18 +41,23 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.somecomputerguy.obsremote.R
 import io.github.somecomputerguy.obsremote.data.ObsUrl
+import io.github.somecomputerguy.obsremote.obs.ConnectionState
 
 @Composable
 fun SetupScreen(viewModel: AppViewModel) {
     val saved by viewModel.savedSettings.collectAsStateWithLifecycle()
-    val canReturn = saved?.passwordUnreadable == false
+    val draft by viewModel.draft.collectAsStateWithLifecycle()
+    val conn by viewModel.connection.collectAsStateWithLifecycle()
+    val savedAuthFailed = draft == null && (conn as? ConnectionState.Failed)?.authFailed == true
+    val canReturn = saved?.passwordUnreadable == false && !savedAuthFailed
     val authError by viewModel.authError.collectAsStateWithLifecycle()
+    val formError by viewModel.formError.collectAsStateWithLifecycle()
     val address by viewModel.setupAddress.collectAsStateWithLifecycle()
     val password by viewModel.setupPassword.collectAsStateWithLifecycle()
     var showPassword by remember { mutableStateOf(false) }
     var addressError by rememberSaveable { mutableStateOf<String?>(null) }
     var showForgetConfirm by remember { mutableStateOf(false) }
-    var showScanner by remember { mutableStateOf(false) }
+    var showScanner by rememberSaveable { mutableStateOf(false) }
     var cameraError by rememberSaveable { mutableStateOf<String?>(null) }
     val cameraNeeded = stringResource(R.string.camera_permission_needed)
     val context = LocalContext.current
@@ -110,6 +115,7 @@ fun SetupScreen(viewModel: AppViewModel) {
             supportingText = { authError?.let { Text(it) } },
             modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
         )
+        formError?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 8.dp)) }
         Button(
             onClick = onConnect,
             modifier = Modifier.fillMaxWidth().padding(top = 20.dp).heightIn(min = 48.dp),
@@ -148,5 +154,6 @@ fun SetupScreen(viewModel: AppViewModel) {
     if (showScanner) QrScanScreen(
         onResult = { s -> showScanner = false; viewModel.setSetupAddress(s.url); viewModel.setSetupPassword(s.password); addressError = null; viewModel.connectFromSetup(s.url, s.password) },
         onClose = { showScanner = false },
+        onError = { showScanner = false; cameraError = cameraNeeded },
     )
 }

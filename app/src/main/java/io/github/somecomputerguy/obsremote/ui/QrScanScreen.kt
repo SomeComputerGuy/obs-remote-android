@@ -29,7 +29,7 @@ import java.util.concurrent.*
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.*
 @Composable
-fun QrScanScreen(onResult: (ConnectionSettings) -> Unit, onClose: () -> Unit) {
+fun QrScanScreen(onResult: (ConnectionSettings) -> Unit, onClose: () -> Unit, onError: () -> Unit = onClose) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
     val main = remember(context) { ContextCompat.getMainExecutor(context) }
@@ -56,14 +56,22 @@ fun QrScanScreen(onResult: (ConnectionSettings) -> Unit, onClose: () -> Unit) {
                 }
             }
     }
-    fun bindCamera() { provider.value?.also { it.unbindAll(); it.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis) } }
+    fun bindCamera() {
+        val p = provider.value ?: return
+        try { p.unbindAll(); p.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis) }
+        catch (e: Exception) { onError() }
+    }
     DisposableEffect(executor) { onDispose { provider.value?.unbindAll(); executor.shutdown() } }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { provider.value?.unbindAll() }
     LifecycleEventEffect(Lifecycle.Event.ON_START) { if (provider.value != null) bindCamera() }
     LaunchedEffect(Unit) {
-        val future = ProcessCameraProvider.getInstance(context)
-        val p = suspendCancellableCoroutine<ProcessCameraProvider> { cont ->
-            future.addListener({ try { cont.resume(future.get()) } catch (e: Exception) { if (cont.isActive) cont.resumeWithException(e) } }, main) }
+        val p = try {
+            val future = ProcessCameraProvider.getInstance(context)
+            suspendCancellableCoroutine<ProcessCameraProvider> { cont ->
+                future.addListener({ try { cont.resume(future.get()) } catch (e: Exception) { if (cont.isActive) cont.resumeWithException(e) } }, main) }
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e
+        } catch (e: Exception) { null }
+        if (p == null) { onError(); return@LaunchedEffect }
         provider.value = p
         if (owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) bindCamera()
     }

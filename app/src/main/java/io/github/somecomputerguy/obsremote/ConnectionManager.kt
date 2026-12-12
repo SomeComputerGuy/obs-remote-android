@@ -35,11 +35,12 @@ class ConnectionManager private constructor(context: Context) {
     private val client = ObsClient(scope)
     val connection: StateFlow<ConnectionState> = client.connection
     val scenes = client.scenes
-    val initialSettings: ConnectionSettings? = store.load()
-    private val _saved = MutableStateFlow(initialSettings)
+    private val _saved = MutableStateFlow(store.load())
     val savedSettings: StateFlow<ConnectionSettings?> = _saved.asStateFlow()
     private val _draft = MutableStateFlow<ConnectionSettings?>(null)
     val draft: StateFlow<ConnectionSettings?> = _draft.asStateFlow()
+    private val _scenesLoaded = MutableStateFlow(false)
+    val scenesLoaded: StateFlow<Boolean> = _scenesLoaded.asStateFlow()
     private val _shouldBeConnected = MutableStateFlow(false)
     val shouldBeConnected: StateFlow<Boolean> = _shouldBeConnected.asStateFlow()
     private val _events = Channel<String>(Channel.BUFFERED)
@@ -55,23 +56,45 @@ class ConnectionManager private constructor(context: Context) {
                 when (conn) {
                     is ConnectionState.Connected -> {
                         retryAttempt = 0; retryJob?.cancel(); retryJob = null
-                        _draft.value?.let { settings ->
-                            _draft.value = null; _saved.value = settings
-                            storeIo { if (!store.save(settings)) _events.trySend(appContext.getString(R.string.settings_save_failed)) }
-                        }
+                        promoteDraftIfLoaded()
                     }
-                    is ConnectionState.Failed -> if (conn.authFailed) {
-                        _shouldBeConnected.value = false; retryJob?.cancel(); retryJob = null; stopService()
-                    } else scheduleRetry()
-                    is ConnectionState.Disconnected -> scheduleRetry()
+                    is ConnectionState.Failed -> {
+                        _scenesLoaded.value = false
+                        if (conn.authFailed) {
+                            _shouldBeConnected.value = false; retryJob?.cancel(); retryJob = null; stopService()
+                        } else scheduleRetry()
+                    }
+                    is ConnectionState.Disconnected -> { _scenesLoaded.value = false; scheduleRetry() }
                     is ConnectionState.Connecting -> Unit
                 }
             }
         }
+        scope.launch {
+            client.scenes.collect { s ->
+                if ((s.scenes.isNotEmpty() || s.programScene != null) &&
+                    client.connection.value is ConnectionState.Connected) {
+                    _scenesLoaded.value = true
+                    promoteDraftIfLoaded()
+                }
+            }
+        }
+    }
+    private fun promoteDraftIfLoaded() {
+        val settings = _draft.value ?: return
+        if (client.connection.value !is ConnectionState.Connected) return
+        val s = client.scenes.value
+        if (s.scenes.isEmpty() && s.programScene == null) return
+        _draft.value = null; _saved.value = settings
+        storeIo { if (!store.save(settings)) _events.trySend(appContext.getString(R.string.settings_save_failed)) }
+    }
+    private fun connectClient(target: ConnectionSettings) {
+        _scenesLoaded.value = false
+        client.connect(target.url, target.password)
     }
     fun currentTarget(): ConnectionSettings? = _draft.value ?: _saved.value
     fun currentHost(): String = currentTarget()?.url?.let(::hostOfUrl) ?: ""
     fun connectFromSetup(url: String, password: String) {
+        _scenesLoaded.value = false
         _draft.value = ConnectionSettings(url, password)
         beginConnect(url, password)
     }
@@ -81,7 +104,7 @@ class ConnectionManager private constructor(context: Context) {
         _shouldBeConnected.value = true; startService()
         val conn = client.connection.value
         if (conn !is ConnectionState.Connected && conn !is ConnectionState.Connecting &&
-            !(conn is ConnectionState.Failed && conn.authFailed)) client.connect(target.url, target.password)
+            !(conn is ConnectionState.Failed && conn.authFailed)) connectClient(target)
     }
     fun cancelDraft() {
         val forceSaved = _draft.value != null && _draft.value != _saved.value
@@ -97,8 +120,9 @@ class ConnectionManager private constructor(context: Context) {
             }
             _shouldBeConnected.value = true; startService()
             val conn = client.connection.value
-            if (forceSaved || (conn !is ConnectionState.Connected && conn !is ConnectionState.Connecting)) {
-                client.connect(target.url, target.password)
+            if (forceSaved || ((conn !is ConnectionState.Connected && conn !is ConnectionState.Connecting) &&
+                !(conn is ConnectionState.Failed && conn.authFailed))) {
+                connectClient(target)
             }
         }
     }
@@ -108,10 +132,12 @@ class ConnectionManager private constructor(context: Context) {
         beginConnect(target.url, target.password)
     }
     fun disconnectByUser() {
+        _scenesLoaded.value = false
         _shouldBeConnected.value = false; retryJob?.cancel(); retryJob = null
         client.disconnect(); stopService()
     }
     fun forget() {
+        _scenesLoaded.value = false
         _draft.value = null; _saved.value = null; _shouldBeConnected.value = false
         retryAttempt = 0; retryJob?.cancel(); retryJob = null
         storeIo { if (!store.clear()) _events.trySend(appContext.getString(R.string.settings_clear_failed)) }
@@ -124,7 +150,7 @@ class ConnectionManager private constructor(context: Context) {
         synchronized(connectLock) {
             connectGeneration++
             _shouldBeConnected.value = true; retryAttempt = 0; retryJob?.cancel(); retryJob = null
-            startService(); client.connect(url, password)
+            startService(); connectClient(ConnectionSettings(url, password))
         }
     }
     private fun scheduleRetry() {
@@ -140,7 +166,7 @@ class ConnectionManager private constructor(context: Context) {
                     _shouldBeConnected.value &&
                     conn !is ConnectionState.Connected && conn !is ConnectionState.Connecting &&
                     !(conn is ConnectionState.Failed && conn.authFailed)
-                ) client.connect(target.url, target.password)
+                ) connectClient(target)
             }
         }
     }
