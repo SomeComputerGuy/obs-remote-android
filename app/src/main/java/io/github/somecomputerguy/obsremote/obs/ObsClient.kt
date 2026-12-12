@@ -45,10 +45,12 @@ class ObsClient(
     private var identified = false
     private var eventVersion = 0L
     private var refreshJob: Job? = null
+    private var identifyJob: Job? = null
+    private var identifySent = false
     private var refreshDirty = false
     private var refreshInitial = false
     private var collectionChanging = false
-    private val pending = ConcurrentHashMap<String, CompletableDeferred<JSONObject>>()
+    private val pending = ConcurrentHashMap<String, Pair<Int, CompletableDeferred<JSONObject>>>()
 
     fun connect(url: String, password: String) {
         val gen: Int
@@ -63,9 +65,12 @@ class ObsClient(
             eventVersion = 0L
             refreshJob?.cancel()
             refreshJob = null
+            identifyJob?.cancel()
+            identifyJob = null
+            identifySent = false
             old = socket
             socket = null
-            toFail = pending.values.toList()
+            toFail = pending.values.map { it.second }
             pending.clear()
             _scenes.value = SceneState()
             _connection.value = ConnectionState.Connecting
@@ -88,14 +93,26 @@ class ObsClient(
             return
         }
         var ws: WebSocket? = null
-        synchronized(lock) {
-            if (gen == generation) {
-                ws = http.newWebSocket(request, Listener(gen, url, password))
-                socket = ws
+        try {
+            synchronized(lock) {
+                if (gen == generation) {
+                    ws = http.newWebSocket(request, Listener(gen, url, password))
+                    socket = ws
+                }
             }
+        } catch (e: Exception) {
+            synchronized(lock) {
+                if (gen == generation && !terminalLatch) {
+                    terminalLatch = true
+                    _scenes.value = SceneState()
+                    val detail = clean(e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName)
+                    _connection.value = ConnectionState.Failed("Can't connect to ${hostPortFor(url)}: $detail", false)
+                }
+            }
+            return
         }
         if (ws == null) return
-        scope.launch {
+        val watchdog = scope.launch {
             delay(identifyTimeoutMs)
             var toCancel: WebSocket? = null
             synchronized(lock) {
@@ -110,10 +127,11 @@ class ObsClient(
                 }
             }
             if (toCancel != null) {
-                failPending("Connection timed out")
+                failPending("Connection timed out", gen)
                 toCancel?.cancel()
             }
         }
+        synchronized(lock) { if (gen == generation) identifyJob = watchdog else watchdog.cancel() }
     }
 
     fun disconnect() {
@@ -125,9 +143,12 @@ class ObsClient(
             identified = false
             refreshJob?.cancel()
             refreshJob = null
+            identifyJob?.cancel()
+            identifyJob = null
+            identifySent = false
             ws = socket
             socket = null
-            toFail = pending.values.toList()
+            toFail = pending.values.map { it.second }
             pending.clear()
             _scenes.value = SceneState()
             _connection.value = ConnectionState.Disconnected
@@ -157,10 +178,12 @@ class ObsClient(
                     .put("imageCompressionQuality", 70),
             )
             val raw = data.optString("imageData", "")
-            if (raw.isEmpty()) null else withContext(Dispatchers.Default) {
+            if (raw.isEmpty()) null else withContext<ByteArray?>(Dispatchers.Default) {
                 val b64 = if (raw.startsWith("data:")) raw.substringAfter(",") else raw
-                try { Base64.getDecoder().decode(b64) }
-                catch (e: IllegalArgumentException) { Base64.getMimeDecoder().decode(b64) }
+                if (b64.length > MAX_B64_CHARS) null else try {
+                    try { Base64.getDecoder().decode(b64) }
+                    catch (e: IllegalArgumentException) { Base64.getMimeDecoder().decode(b64) }
+                } catch (e: OutOfMemoryError) { null }
             }
         } catch (e: CancellationException) {
             throw e
@@ -173,16 +196,21 @@ class ObsClient(
         val id = UUID.randomUUID().toString()
         val deferred = CompletableDeferred<JSONObject>()
         val ws: WebSocket
+        val gen: Int
         synchronized(lock) {
             val s = socket
             if (s == null || _connection.value !is ConnectionState.Connected) throw IllegalStateException("Not connected")
             if (collectionChanging) throw ObsRequestException(-1, "Scene collection changing")
             ws = s
-            pending[id] = deferred
+            gen = generation
+            pending[id] = gen to deferred
         }
         val d = JSONObject().put("requestType", type).put("requestId", id)
         if (data != null) d.put("requestData", data)
-        if (!ws.send(JSONObject().put("op", 6).put("d", d).toString())) {
+        val sent = try {
+            ws.send(JSONObject().put("op", 6).put("d", d).toString())
+        } catch (e: Exception) { false }
+        if (!sent) {
             pending.remove(id)
             throw ObsRequestException(-1, "Send failed")
         }
@@ -195,9 +223,13 @@ class ObsClient(
         }
     }
 
-    private fun failPending(message: String) {
-        val all = synchronized(lock) { pending.values.toList().also { pending.clear() } }
-        all.forEach { it.completeExceptionally(ObsRequestException(-1, message)) }
+    private fun failPending(message: String, onlyGen: Int? = null) {
+        val doomed = synchronized(lock) {
+            val entries = pending.entries.filter { onlyGen == null || it.value.first == onlyGen }
+            entries.forEach { pending.remove(it.key) }
+            entries.map { it.value.second }
+        }
+        doomed.forEach { it.completeExceptionally(ObsRequestException(-1, message)) }
     }
 
     private fun launchRefresh(gen: Int, initial: Boolean) {
@@ -264,14 +296,15 @@ class ObsClient(
             ws = socket
             socket = null
             _scenes.value = SceneState()
-            val reason = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
+            val reason = clean(e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName)
             _connection.value = ConnectionState.Failed("Couldn't load the scene list: $reason", false)
         }
-        failPending("Couldn't load the scene list")
+        failPending("Couldn't load the scene list", gen)
         ws?.cancel()
     }
 
     private suspend fun refreshScenes(gen: Int, timeoutMs: Long) {
+        var attempts = 0
         while (true) {
             val versionAtRequest = synchronized(lock) {
                 if (gen != generation || terminalLatch) throw CancellationException("Stale connection")
@@ -292,19 +325,22 @@ class ObsClient(
                 }
             }
             if (done) return
+            if (++attempts >= 20) throw ObsRequestException(-1, "Scene list kept changing")
             delay(150)
         }
     }
 
+    private fun clean(text: String): String = text.replace(Regex("\\s+"), " ").trim().take(200)
+
     private fun parseSceneNames(arr: JSONArray?): List<String> {
         if (arr == null) return emptyList()
         val pairs = mutableListOf<Pair<String, Int>>()
-        for (i in 0 until arr.length()) {
+        for (i in 0 until minOf(arr.length(), 256)) {
             val o = arr.optJSONObject(i) ?: continue
             val name = o.optString("sceneName")
-            if (name.isNotEmpty()) pairs += name to o.optInt("sceneIndex", 0)
+            if (name.isNotEmpty()) pairs += name.take(256) to o.optInt("sceneIndex", 0)
         }
-        return pairs.sortedByDescending { it.second }.map { it.first }
+        return pairs.sortedByDescending { it.second }.map { it.first }.distinct()
     }
 
     private fun closeMessage(code: Int, reason: String): String {
@@ -320,7 +356,7 @@ class ObsClient(
             4010 -> "Unsupported RPC version"
             4011 -> "Session invalidated"
             4012 -> "Unsupported feature"
-            else -> reason.takeIf { it.isNotBlank() } ?: "Connection closed"
+            else -> clean(reason).takeIf { it.isNotBlank() } ?: "Connection closed"
         }
         return "Connection closed ($code): $meaning"
     }
@@ -331,6 +367,22 @@ class ObsClient(
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) {
+            if (text.length > MAX_FRAME_CHARS) {
+                var toCancel: WebSocket? = null
+                synchronized(lock) {
+                    if (gen == generation && !terminalLatch) {
+                        terminalLatch = true; identified = false
+                        toCancel = socket; socket = null
+                        _scenes.value = SceneState()
+                        _connection.value = ConnectionState.Failed("Server sent a message that is too large", false)
+                    }
+                }
+                if (toCancel != null) {
+                    failPending("Message too large", gen)
+                    toCancel?.cancel()
+                }
+                return
+            }
             val msg = try {
                 JSONObject(text)
             } catch (e: Exception) {
@@ -345,15 +397,16 @@ class ObsClient(
                     0 -> failMessage = onHello(webSocket, d)
                     2 -> {
                         identified = true
+                        identifyJob?.cancel(); identifyJob = null
                         _connection.value = ConnectionState.Connected
                         launchRefresh(gen, initial = true)
                     }
-                    5 -> onEvent(d)
+                    5 -> if (identified) onEvent(d)
                     7 -> completion = onResponse(d)
                 }
             }
             completion?.invoke()
-            failMessage?.let { failPending(it) }
+            failMessage?.let { failPending(it, gen) }
         }
 
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -364,7 +417,7 @@ class ObsClient(
                     true
                 }
             }
-            if (handled) failPending("Connection closed")
+            if (handled) failPending("Connection closed", gen)
         }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
@@ -374,7 +427,7 @@ class ObsClient(
                     true
                 }
             }
-            if (handled) failPending("Connection closed")
+            if (handled) failPending("Connection closed", gen)
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
@@ -387,10 +440,12 @@ class ObsClient(
                 val detail = t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
                 _connection.value = ConnectionState.Failed("Can't connect to ${hostPortFor(capturedUrl)}: $detail", false)
             }
-            failPending("Connection failed")
+            failPending("Connection failed", gen)
         }
 
         private fun onHello(ws: WebSocket, d: JSONObject): String? {
+            if (identifySent) return null
+            identifySent = true
             val auth = d.optJSONObject("authentication")
             val identify = JSONObject().put("rpcVersion", 1).put("eventSubscriptions", 6)
             if (auth != null) {
@@ -401,12 +456,19 @@ class ObsClient(
                     ws.close(1000, "Password required")
                     return "Password required"
                 }
-                identify.put(
-                    "authentication",
-                    authResponse(capturedPassword, auth.optString("salt"), auth.optString("challenge")),
-                )
+                val salt = auth.opt("salt") as? String
+                val challenge = auth.opt("challenge") as? String
+                if (salt.isNullOrEmpty() || challenge.isNullOrEmpty()) {
+                    terminalLatch = true; _scenes.value = SceneState()
+                    _connection.value = ConnectionState.Failed("Server sent invalid authentication data", false)
+                    ws.close(1000, "Invalid authentication data"); return "Invalid authentication data"
+                }
+                identify.put("authentication", authResponse(capturedPassword, salt, challenge))
             }
-            if (!ws.send(JSONObject().put("op", 1).put("d", identify).toString())) {
+            val sent = try {
+                ws.send(JSONObject().put("op", 1).put("d", identify).toString())
+            } catch (e: Exception) { false }
+            if (!sent) {
                 terminalLatch = true
                 _scenes.value = SceneState()
                 _connection.value = ConnectionState.Failed("Can't connect to ${hostPortFor(capturedUrl)}: send failed", false)
@@ -451,11 +513,11 @@ class ObsClient(
         }
 
         private fun onResponse(d: JSONObject): (() -> Unit)? {
-            val deferred = pending.remove(d.optString("requestId")) ?: return null
+            val deferred = pending.remove(d.optString("requestId"))?.second ?: return null
             val status = d.optJSONObject("requestStatus")
             if (status == null || !status.optBoolean("result", false)) {
                 val code = status?.optInt("code", -1) ?: -1
-                val comment = status?.optString("comment", "")?.ifEmpty { null }
+                val comment = status?.optString("comment", "")?.takeIf { it.isNotBlank() }?.let { clean(it) }
                 return { deferred.completeExceptionally(ObsRequestException(code, comment ?: "Request failed ($code)")) }
             }
             val data = d.optJSONObject("responseData") ?: JSONObject()
@@ -478,9 +540,14 @@ class ObsClient(
     }
 
     companion object {
+        internal const val MAX_FRAME_CHARS = 8_000_000
+        internal const val MAX_B64_CHARS = 8_000_000
+
         private fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
             .pingInterval(10, TimeUnit.SECONDS)
             .connectTimeout(10, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .build()
 
         internal fun hostPortFor(url: String): String {
