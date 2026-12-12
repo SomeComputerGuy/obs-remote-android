@@ -309,9 +309,7 @@ class ConnectionManager private constructor(context: Context) {
                 Triple(s, d, connectGeneration)
             }
             disconnectClient(t.third)
-            val draftUrl = t.second?.url
-            if (draftUrl != null && draftUrl != t.first?.url) store.clearSceneOrder(draftUrl)
-            cleared = store.clear()
+            cleared = store.clear(t.second?.url)
             t
         }
         if (!cleared) {
