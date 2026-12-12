@@ -85,8 +85,9 @@ class ObsClient(
             clearScenesLocked()
             _connection.value = ConnectionState.Connecting
         }
-        old?.cancel()
-        toFail.forEach { it.completeExceptionally(ObsRequestException(-1, "Connection closed")) }
+        try { old?.cancel() } catch (e: Exception) { } finally {
+            toFail.forEach { it.completeExceptionally(ObsRequestException(-1, "Connection closed")) }
+        }
         val request = try {
             Request.Builder()
                 .url(url)
@@ -162,8 +163,9 @@ class ObsClient(
             clearScenesLocked()
             _connection.value = ConnectionState.Disconnected
         }
-        ws?.close(1000, "Client disconnecting")
-        toFail.forEach { it.completeExceptionally(ObsRequestException(-1, "Disconnected")) }
+        try { ws?.close(1000, "Client disconnecting") } catch (e: Exception) { } finally {
+            toFail.forEach { it.completeExceptionally(ObsRequestException(-1, "Disconnected")) }
+        }
     }
 
     fun refresh() {
@@ -551,8 +553,9 @@ class ObsClient(
                         if (toCancel) { failPending("Connection failed", gen); webSocket.cancel() }
                     }
                 } else {
-                    action.closeReason?.let { try { webSocket.close(1000, it) } catch (e: Exception) { } }
-                    action.failPendingMessage?.let { failPending(it, gen) }
+                    try { action.closeReason?.let { webSocket.close(1000, it) } } catch (e: Exception) { } finally {
+                        action.failPendingMessage?.let { failPending(it, gen) }
+                    }
                 }
             }
         }

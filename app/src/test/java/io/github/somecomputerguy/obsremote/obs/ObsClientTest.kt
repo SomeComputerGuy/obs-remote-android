@@ -560,6 +560,29 @@ class ObsClientTest {
         assertEquals(SceneState(), client.scenes.value)
     }
 
+    @Test fun disconnectWithThrowingCloseStillFailsPendingWithin200ms() = runBlocking {
+        val fake = FakeObs(holdSetResponse = true); var gated: GatedWs? = null
+        val http = object : OkHttpClient() {
+            override fun newWebSocket(request: Request, listener: WebSocketListener): WebSocket {
+                lateinit var w: GatedWs
+                val forward = object : WebSocketListener() {
+                    override fun onOpen(ws: WebSocket, r: Response) = listener.onOpen(w, r)
+                    override fun onMessage(ws: WebSocket, t: String) = listener.onMessage(w, t)
+                    override fun onClosing(ws: WebSocket, c: Int, r: String) = listener.onClosing(w, c, r)
+                    override fun onClosed(ws: WebSocket, c: Int, r: String) = listener.onClosed(w, c, r); override fun onFailure(ws: WebSocket, t: Throwable, r: Response?) = listener.onFailure(w, t, r)
+                }
+                w = GatedWs(super.newWebSocket(request, forward), null, CountDownLatch(0)).also { gated = it }; return w
+            }
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default); scopes += scope; val client = ObsClient(scope, http).also { clients += it }
+        client.connect(startServer(fake), "testpassword"); awaitConnected(client)
+        val result = async { runCatching { client.setProgramScene("Scene A") } }
+        withTimeout(5_000) { fake.setSceneReceived.await() }
+        gated!!.throwOnClose = true; client.disconnect()
+        val r = withTimeout(200) { result.await() }
+        assertTrue(r.isFailure); assertEquals("Disconnected", r.exceptionOrNull()?.message); assertEquals(ConnectionState.Disconnected, client.connection.value)
+    }
+
     @Test
     fun requestTimesOutWithShortTimeoutParam() = runBlocking {
         val fake = FakeObs(holdSetResponse = true)
