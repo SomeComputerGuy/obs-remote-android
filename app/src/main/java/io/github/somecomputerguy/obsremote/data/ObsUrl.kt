@@ -9,10 +9,12 @@ object ObsUrl {
     fun normalize(input: String): String? {
         val trimmed = input.trim()
         if (trimmed.isEmpty()) return null
+        if (trimmed.any { it.isWhitespace() || it.isISOControl() } || '#' in trimmed) return null
         val withScheme = if ("://" in trimmed) trimmed else "ws://$trimmed"
         val scheme = withScheme.substringBefore("://").lowercase(Locale.ROOT)
         if (scheme != "ws" && scheme != "wss") return null
         val afterScheme = withScheme.substringAfter("://")
+        if (afterScheme.startsWith('/')) return null
         val mapped = (if (scheme == "ws") "http://" else "https://") + afterScheme
         val url = mapped.toHttpUrlOrNull() ?: return null
         if (url.username.isNotEmpty() || url.password.isNotEmpty()) return null

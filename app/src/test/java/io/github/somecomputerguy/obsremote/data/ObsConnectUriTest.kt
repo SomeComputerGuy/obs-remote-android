@@ -27,6 +27,22 @@ class ObsConnectUriTest {
         Case("obsws://user@192.168.1.10:4455/pw", null, null),
         Case("obsws://192.168.1.10:4455/%zz", null, null),
         Case("obsws://192.168.1.10:4455/%C3%28", null, null),
+        Case("obsws://fe80::1:4455/pw", "ws://[fe80::1]:4455", "pw"),
+        Case("obsws://fd00::1:4455/pw", "ws://[fd00::1]:4455", "pw"),
+        Case("obsws://192.168.1.10:4455/p:ss@w-r_d.!~", "ws://192.168.1.10:4455", "p:ss@w-r_d.!~"),
+        Case("obsws://192.168.1.10:4455/café", "ws://192.168.1.10:4455", "café"),
+        Case("obsws://192.168.1.10:4455/pw%", null, null),
+        Case("obsws://192.168.1.10:4455/pw%2", null, null),
+        Case("obsws://192.168.1.10:4455/p w", null, null),
+        Case("obsws://192.168.1.10:4455/p\tw", null, null),
+        Case("obsws://192.168. 1.10:4455/pw", null, null),
+        Case("obsws://[fd00::1/pw", null, null),
+        Case("obsws://[fd00::1]4455/pw", null, null),
+        Case("obsws://[fd00::1]:/pw", null, null),
+        Case("obsws://[fd00::1]:abc/pw", null, null),
+        Case("obsws://fe80::1:abc/pw", null, null),
+        Case("obsws://fe80::1:99999/pw", null, null),
+        Case("obsws://gg::hh:4455/pw", null, null),
     )
     @Test fun parseTable() { for (c in cases) { val got = ObsConnectUri.parse(c.input); assertEquals("input <${c.input}> url", c.url, got?.url); assertEquals("input <${c.input}> password", c.password, got?.password) } }
     @Test fun unpairedSurrogatesRejected() {
