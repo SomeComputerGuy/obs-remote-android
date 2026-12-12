@@ -30,6 +30,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val shouldBeConnected = manager.shouldBeConnected
     private val _preview = MutableStateFlow<ImageBitmap?>(null)
     val preview: StateFlow<ImageBitmap?> = _preview.asStateFlow()
+    private val _setupAddress = MutableStateFlow(initialSettings?.url ?: "")
+    private val _setupPassword = MutableStateFlow(initialSettings?.password ?: "")
+    val setupAddress: StateFlow<String> = _setupAddress.asStateFlow()
+    val setupPassword: StateFlow<String> = _setupPassword.asStateFlow()
     private val _authError = MutableStateFlow<String?>(
         if (unreadableInitial) string(R.string.password_unreadable) else null,
     )
@@ -76,7 +80,24 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             manager.events.collect { _snackbar.tryEmit(it) }
         }
+        viewModelScope.launch {
+            var prev = _screen.value
+            _screen.collect { scr ->
+                if (scr == UiScreen.Setup && prev != UiScreen.Setup) seedSetupForm()
+                prev = scr
+            }
+        }
     }
+
+    private fun seedSetupForm() {
+        val s = manager.draft.value ?: manager.savedSettings.value
+        _setupAddress.value = s?.url ?: ""
+        _setupPassword.value = s?.password ?: ""
+    }
+
+    fun setSetupAddress(value: String) { _setupAddress.value = value }
+
+    fun setSetupPassword(value: String) { _setupPassword.value = value }
 
     fun onStart() {
         foreground.value = true
@@ -136,6 +157,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _preview.value = null
         previewJob?.cancel()
         manager.forget()
+        seedSetupForm()
         _screen.value = UiScreen.Setup
     }
 

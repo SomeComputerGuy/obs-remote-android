@@ -45,14 +45,12 @@ import io.github.somecomputerguy.obsremote.data.ObsUrl
 @Composable
 fun SetupScreen(viewModel: AppViewModel) {
     val saved by viewModel.savedSettings.collectAsStateWithLifecycle()
-    val draft by viewModel.draft.collectAsStateWithLifecycle()
-    val initial = remember { draft ?: saved }
-    val canReturn = (draft ?: saved) != null
+    val canReturn = saved?.passwordUnreadable == false
     val authError by viewModel.authError.collectAsStateWithLifecycle()
-    var address by rememberSaveable(initial?.url) { mutableStateOf(initial?.url ?: "") }
-    var password by remember(initial?.password) { mutableStateOf(initial?.password ?: "") }
+    val address by viewModel.setupAddress.collectAsStateWithLifecycle()
+    val password by viewModel.setupPassword.collectAsStateWithLifecycle()
     var showPassword by remember { mutableStateOf(false) }
-    var addressError by rememberSaveable(initial?.url, initial?.password) { mutableStateOf<String?>(null) }
+    var addressError by rememberSaveable { mutableStateOf<String?>(null) }
     var showForgetConfirm by remember { mutableStateOf(false) }
     var showScanner by remember { mutableStateOf(false) }
     var cameraError by rememberSaveable { mutableStateOf<String?>(null) }
@@ -82,7 +80,7 @@ fun SetupScreen(viewModel: AppViewModel) {
         )
         OutlinedTextField(
             value = address,
-            onValueChange = { address = it; addressError = null },
+            onValueChange = { viewModel.setSetupAddress(it); addressError = null },
             label = { Text(stringResource(R.string.server_address)) },
             placeholder = { Text(stringResource(R.string.server_address_placeholder)) },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
@@ -97,7 +95,7 @@ fun SetupScreen(viewModel: AppViewModel) {
         cameraError?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 8.dp)) }
         OutlinedTextField(
             value = password,
-            onValueChange = { password = it; viewModel.clearAuthError() },
+            onValueChange = { viewModel.setSetupPassword(it); viewModel.clearAuthError() },
             label = { Text(stringResource(R.string.password)) },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = { onConnect() }),
@@ -137,7 +135,7 @@ fun SetupScreen(viewModel: AppViewModel) {
             confirmButton = {
                 TextButton(onClick = {
                     showForgetConfirm = false; viewModel.forget()
-                    address = ""; password = ""; addressError = null; showPassword = false
+                    addressError = null; showPassword = false
                 }) {
                     Text(stringResource(R.string.forget))
                 }
@@ -148,7 +146,7 @@ fun SetupScreen(viewModel: AppViewModel) {
         )
     }
     if (showScanner) QrScanScreen(
-        onResult = { s -> showScanner = false; address = s.url; password = s.password; addressError = null; viewModel.connectFromSetup(s.url, s.password) },
+        onResult = { s -> showScanner = false; viewModel.setSetupAddress(s.url); viewModel.setSetupPassword(s.password); addressError = null; viewModel.connectFromSetup(s.url, s.password) },
         onClose = { showScanner = false },
     )
 }
