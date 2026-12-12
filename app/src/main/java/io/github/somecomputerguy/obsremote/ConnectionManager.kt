@@ -6,6 +6,7 @@ import io.github.somecomputerguy.obsremote.data.SettingsStore
 import io.github.somecomputerguy.obsremote.obs.ConnectionState
 import io.github.somecomputerguy.obsremote.obs.ObsClient
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
 import java.net.URI
 
@@ -41,8 +42,8 @@ class ConnectionManager private constructor(context: Context) {
     val draft: StateFlow<ConnectionSettings?> = _draft.asStateFlow()
     private val _shouldBeConnected = MutableStateFlow(false)
     val shouldBeConnected: StateFlow<Boolean> = _shouldBeConnected.asStateFlow()
-    private val _events = MutableSharedFlow<String>(extraBufferCapacity = 8)
-    val events: SharedFlow<String> = _events.asSharedFlow()
+    private val _events = Channel<String>(Channel.BUFFERED)
+    val events: Flow<String> = _events.receiveAsFlow()
     private var retryJob: Job? = null
     private var retryAttempt = 0
     private val connectLock = Any(); private var connectGeneration = 0
@@ -56,7 +57,7 @@ class ConnectionManager private constructor(context: Context) {
                         retryAttempt = 0; retryJob?.cancel(); retryJob = null
                         _draft.value?.let { settings ->
                             _draft.value = null; _saved.value = settings
-                            storeIo { if (!store.save(settings)) _events.tryEmit(appContext.getString(R.string.settings_save_failed)) }
+                            storeIo { if (!store.save(settings)) _events.trySend(appContext.getString(R.string.settings_save_failed)) }
                         }
                     }
                     is ConnectionState.Failed -> if (conn.authFailed) {
@@ -113,7 +114,7 @@ class ConnectionManager private constructor(context: Context) {
     fun forget() {
         _draft.value = null; _saved.value = null; _shouldBeConnected.value = false
         retryAttempt = 0; retryJob?.cancel(); retryJob = null
-        storeIo { if (!store.clear()) _events.tryEmit(appContext.getString(R.string.settings_clear_failed)) }
+        storeIo { if (!store.clear()) _events.trySend(appContext.getString(R.string.settings_clear_failed)) }
         client.disconnect(); stopService()
     }
     suspend fun setProgramScene(name: String) = client.setProgramScene(name)

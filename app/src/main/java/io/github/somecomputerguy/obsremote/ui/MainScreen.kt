@@ -16,18 +16,15 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -49,9 +46,9 @@ fun MainScreen(viewModel: AppViewModel) {
     val connection by viewModel.connection.collectAsStateWithLifecycle()
     val sceneState by viewModel.scenes.collectAsStateWithLifecycle()
     val saved by viewModel.savedSettings.collectAsStateWithLifecycle()
+    val draft by viewModel.draft.collectAsStateWithLifecycle()
     val shouldBeConnected by viewModel.shouldBeConnected.collectAsStateWithLifecycle()
-    val snackbarHostState = remember { SnackbarHostState() }
-    LaunchedEffect(Unit) { viewModel.snackbarEvents.collect { snackbarHostState.showSnackbar(it) } }
+    val previewStale by viewModel.previewStale.collectAsStateWithLifecycle()
     val host = saved?.url?.let(::hostOf)
     val statusText = when (val conn = connection) {
         is ConnectionState.Connecting -> stringResource(R.string.status_connecting)
@@ -66,6 +63,7 @@ fun MainScreen(viewModel: AppViewModel) {
         is ConnectionState.Disconnected -> if (shouldBeConnected) stringResource(R.string.not_connected) else null
         else -> null
     }
+    val userDisconnected = !shouldBeConnected && (draft ?: saved) != null && connection is ConnectionState.Disconnected
     Scaffold(
         topBar = {
             TopAppBar(
@@ -87,7 +85,6 @@ fun MainScreen(viewModel: AppViewModel) {
                 },
             )
         },
-        snackbarHost = { SnackbarHost(snackbarHostState) },
     ) { innerPadding ->
         Column(Modifier.fillMaxSize().padding(innerPadding)) {
             if (bannerMessage != null) {
@@ -102,10 +99,22 @@ fun MainScreen(viewModel: AppViewModel) {
                     }
                 }
             }
+            if (userDisconnected) {
+                Surface(color = MaterialTheme.colorScheme.errorContainer) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            stringResource(R.string.status_disconnected), style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = { viewModel.retry() }, Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.connect)) }
+                        TextButton(onClick = { viewModel.openSettings() }, Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.settings)) }
+                    }
+                }
+            }
             BoxWithConstraints(Modifier.fillMaxSize()) {
                 val previewCap = if (maxWidth > maxHeight) Dp.Unspecified else maxHeight * 0.45f
                 val previewPane: @Composable (Modifier) -> Unit = { mod ->
-                    PreviewPane(sceneState.programScene, viewModel.preview, viewModel::reportPreviewWidth, mod, previewCap)
+                    PreviewPane(sceneState.programScene, viewModel.preview, viewModel::reportPreviewWidth, mod, previewCap, previewStale)
                 }
                 val sceneGrid: @Composable (Modifier) -> Unit = { mod ->
                     SceneGrid(sceneState.scenes, sceneState.programScene, connection is ConnectionState.Connected, viewModel::setProgramScene, mod)
@@ -130,6 +139,7 @@ private fun PreviewPane(
     onWidthPx: (Int) -> Unit,
     modifier: Modifier = Modifier,
     maxPreviewHeight: Dp = Dp.Unspecified,
+    stale: Boolean = false,
 ) {
     val preview by previewFlow.collectAsStateWithLifecycle()
     val frame = preview
@@ -145,8 +155,13 @@ private fun PreviewPane(
                     .onSizeChanged { onWidthPx(it.width) },
                 contentAlignment = Alignment.Center,
             ) {
-                if (frame != null) Image(frame, stringResource(R.string.preview_description), Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
-                else Text(stringResource(R.string.no_preview), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (frame != null) {
+                    Image(frame, stringResource(R.string.preview_description), Modifier.fillMaxSize().alpha(if (stale) 0.35f else 1f), contentScale = ContentScale.Fit)
+                    if (stale) Text(
+                        "Preview paused", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.align(Alignment.Center).background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f)).padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                } else Text(stringResource(R.string.no_preview), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
