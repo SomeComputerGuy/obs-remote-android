@@ -166,7 +166,7 @@ private fun PreviewPane(
     val preview by previewFlow.collectAsStateWithLifecycle()
     val frame = preview
     Column(modifier.padding(12.dp)) {
-        Text(stringResource(R.string.program_label, label ?: "-"), style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(bottom = 8.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(stringResource(R.string.program_label, label ?: "-"), style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(bottom = 8.dp), maxLines = 2, overflow = TextOverflow.Ellipsis)
         val aspect = frame?.takeIf { it.height > 0 }?.let { it.width.toFloat() / it.height } ?: (16f / 9f)
         BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             val cap = if (maxPreviewHeight != Dp.Unspecified) maxPreviewHeight else maxHeight
@@ -210,13 +210,13 @@ private fun SceneGrid(scenes: List<String>, programScene: String?, enabled: Bool
                 ) {
                     Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Text(name, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(horizontal = 4.dp))
+                        Text(name, modifier = Modifier.weight(1f).padding(horizontal = 4.dp))
                         Text(liveText, style = MaterialTheme.typography.labelSmall)
                     }
                 }
             } else {
                 OutlinedButton(onClick = { onSceneClick(name) }, enabled = enabled, modifier = buttonModifier) {
-                    Text(name, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(name)
                 }
             }
         }

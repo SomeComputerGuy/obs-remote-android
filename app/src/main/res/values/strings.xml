@@ -37,6 +37,8 @@
     <string name="scan_qr_code">Scan QR code</string>
     <string name="scan_qr_hint">Point the camera at the QR code in OBS: Tools &gt; WebSocket Server Settings &gt; Show Connect Info</string>
     <string name="camera_permission_needed">Camera permission is needed to scan the code.</string>
+    <string name="camera_permission_permanently_denied">Camera permission is turned off. Enable it in Settings to scan the code.</string>
+    <string name="open_settings">Open settings</string>
     <string name="camera_unavailable">Camera could not be started.</string>
     <string name="not_obs_code">Not an OBS connect code</string>
     <string name="disconnect">Disconnect</string>
