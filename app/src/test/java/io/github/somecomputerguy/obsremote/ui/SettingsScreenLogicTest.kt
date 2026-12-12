@@ -22,6 +22,13 @@ class SettingsScreenLogicTest {
         assertFalse(settingsSaveDirty("", "", null, null, passwordUnreadable = false))
     }
 
+    @Test fun saveEnabledOnlyWhenDirtyAndNotInProgress() {
+        assertTrue(settingsSaveEnabled(dirty = true, saveInProgress = false))
+        assertTrue(!settingsSaveEnabled(dirty = true, saveInProgress = true))
+        assertTrue(!settingsSaveEnabled(dirty = false, saveInProgress = false))
+        assertTrue(!settingsSaveEnabled(dirty = false, saveInProgress = true))
+    }
+
     @Test fun qrScanSaverRoundTripsScannerState() {
         val scope = object : SaverScope {
             override fun canBeSaved(value: Any): Boolean = true
