@@ -65,6 +65,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.somecomputerguy.obsremote.R
 import io.github.somecomputerguy.obsremote.data.ObsUrl
 import io.github.somecomputerguy.obsremote.data.parseHoldDelayMs
+import io.github.somecomputerguy.obsremote.data.parsePreviewIntervalMs
 import io.github.somecomputerguy.obsremote.net.PhoneConnectionType
 import io.github.somecomputerguy.obsremote.net.PhoneNetwork
 import io.github.somecomputerguy.obsremote.net.PhoneNetworkObserver
@@ -89,6 +90,8 @@ fun SettingsScreen(viewModel: AppViewModel) {
     val formError by viewModel.formError.collectAsStateWithLifecycle()
     val holdMode by viewModel.holdMode.collectAsStateWithLifecycle()
     val holdDelayMs by viewModel.holdDelayMs.collectAsStateWithLifecycle()
+    val previewEnabled by viewModel.previewEnabled.collectAsStateWithLifecycle()
+    val previewIntervalMs by viewModel.previewIntervalMs.collectAsStateWithLifecycle()
     val pendingSave by viewModel.pendingSave.collectAsStateWithLifecycle()
     val hasCustomOrder by viewModel.hasCustomOrder.collectAsStateWithLifecycle()
     // Observer lives above the scanner early return and follows STARTED/STOPPED, so the network
@@ -121,12 +124,18 @@ fun SettingsScreen(viewModel: AppViewModel) {
         val parsed = parseHoldDelayMs(holdDelayText)
         if (parsed != null && parsed != holdDelayMs) holdDelayText = holdDelayMs.toString()
     }
+    var previewIntervalText by rememberSaveable(settingsVisit) { mutableStateOf(previewIntervalMs.toString()) }
+    LaunchedEffect(previewIntervalMs) {
+        val parsed = parsePreviewIntervalMs(previewIntervalText)
+        if (parsed != null && parsed != previewIntervalMs) previewIntervalText = previewIntervalMs.toString()
+    }
     val scan = rememberSaveable(saver = qrScanUiStateSaver) { QrScanUiState() }
     val passwordFocus = remember { FocusRequester() }
     val addressBringIntoView = remember { BringIntoViewRequester() }
     val scope = rememberCoroutineScope()
     val invalidAddress = stringResource(R.string.invalid_address)
     val holdDelayErrorText = stringResource(R.string.hold_delay_error)
+    val previewIntervalErrorText = stringResource(R.string.preview_interval_error)
     val base = draft ?: saved
     val dirty = settingsSaveDirty(address, password, base?.url, base?.let { seedPassword(conn, it.password) }, base?.passwordUnreadable == true)
     val saveEnabled = settingsSaveEnabled(dirty, pendingSave)
@@ -224,6 +233,29 @@ fun SettingsScreen(viewModel: AppViewModel) {
                 singleLine = true,
                 isError = parsedHoldDelay == null,
                 supportingText = { if (parsedHoldDelay == null) Text(holdDelayErrorText) },
+                modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(top = 20.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(stringResource(R.string.preview_enabled_title), Modifier.weight(1f))
+            Switch(checked = previewEnabled, onCheckedChange = { viewModel.setPreviewEnabled(it) })
+        }
+        if (previewEnabled) {
+            val parsedPreviewInterval = parsePreviewIntervalMs(previewIntervalText)
+            OutlinedTextField(
+                value = previewIntervalText,
+                onValueChange = {
+                    previewIntervalText = it
+                    parsePreviewIntervalMs(it)?.let { ms -> viewModel.setPreviewIntervalMs(ms) }
+                },
+                label = { Text(stringResource(R.string.preview_interval_label)) },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                singleLine = true,
+                isError = parsedPreviewInterval == null,
+                supportingText = { if (parsedPreviewInterval == null) Text(previewIntervalErrorText) },
                 modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
             )
         }

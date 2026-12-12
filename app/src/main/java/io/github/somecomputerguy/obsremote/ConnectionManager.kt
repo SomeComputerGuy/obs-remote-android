@@ -88,6 +88,10 @@ class ConnectionManager private constructor(context: Context) {
     val holdMode: StateFlow<Boolean> = _holdMode.asStateFlow()
     private val _holdDelayMs = MutableStateFlow(500)
     val holdDelayMs: StateFlow<Int> = _holdDelayMs.asStateFlow()
+    private val _previewEnabled = MutableStateFlow(true)
+    val previewEnabled: StateFlow<Boolean> = _previewEnabled.asStateFlow()
+    private val _previewIntervalMs = MutableStateFlow(1000)
+    val previewIntervalMs: StateFlow<Int> = _previewIntervalMs.asStateFlow()
     val displayScenes: StateFlow<SceneState> =
         combine(client.scenes, _storedOrder, _holdMode) { s, ord, hm ->
             if (hm) s.copy(scenes = mergeSceneOrder(ord, s.scenes)) else s
@@ -111,6 +115,8 @@ class ConnectionManager private constructor(context: Context) {
     // a newer toggle the user made while this write was still queued.
     private var holdWriteSeq = 0
     private var holdDelayWriteSeq = 0
+    private var previewWriteSeq = 0
+    private var previewIntervalWriteSeq = 0
     // Bumped synchronously by forget() so a queued scene-order write captured for the forgotten
     // server stays invalid even if the same URL is re-added before that write runs. The
     // pending/writer fields below are likewise touched only under connectLock (coalescing:
@@ -123,11 +129,15 @@ class ConnectionManager private constructor(context: Context) {
     private var sceneOrderWriterActive = false
     private var holdDelayPending: Pair<Int, Int>? = null
     private var holdDelayWriterActive = false
+    private var previewIntervalPending: Pair<Int, Int>? = null
+    private var previewIntervalWriterActive = false
     init {
         scope.launch(storeDispatcher) {
             val loaded = try { store.load() } catch (e: Exception) { emitEvent("Couldn't read the saved connection settings. Enter the server again."); null }
             val hold = try { store.loadHoldMode() } catch (e: Exception) { true }
             val holdDelay = try { store.loadHoldDelayMs() } catch (e: Exception) { 500 }
+            val previewEnabled = try { store.loadPreviewEnabled() } catch (e: Exception) { true }
+            val previewInterval = try { store.loadPreviewIntervalMs() } catch (e: Exception) { 1000 }
             val (initOrder, initHas) = if (loaded != null) {
                 try { store.sceneOrder(loaded.url) to store.hasSceneOrder(loaded.url) } catch (e: Exception) { emptyList<String>() to false }
             } else emptyList<String>() to false
@@ -137,6 +147,8 @@ class ConnectionManager private constructor(context: Context) {
                 if (applied && loaded != null) { _storedOrder.value = initOrder; _hasCustomOrder.value = initHas }
                 _settingsLoaded.value = true; _holdMode.value = hold
                 if (holdDelayWriteSeq == 0) _holdDelayMs.value = holdDelay
+                if (previewWriteSeq == 0) _previewEnabled.value = previewEnabled
+                if (previewIntervalWriteSeq == 0) _previewIntervalMs.value = previewInterval
             }
         }
         // Reload the per-server scene order whenever the target (draft ?: saved) changes.
@@ -412,6 +424,40 @@ class ConnectionManager private constructor(context: Context) {
                 if (!store.saveHoldDelayMs(ms)) {
                     val restored = try { store.loadHoldDelayMs() } catch (e: Exception) { 500 }
                     synchronized(connectLock) { if (holdDelayWriteSeq == seq) _holdDelayMs.value = restored }
+                }
+            }
+        }
+    }
+    fun setPreviewEnabled(enabled: Boolean) {
+        val seq = synchronized(connectLock) { _previewEnabled.value = enabled; previewWriteSeq++; previewWriteSeq }
+        storeIo {
+            synchronized(storeWriteLock) {
+                if (!store.savePreviewEnabled(enabled)) {
+                    val restored = store.loadPreviewEnabled()
+                    synchronized(connectLock) { if (previewWriteSeq == seq) _previewEnabled.value = restored }
+                }
+            }
+        }
+    }
+    fun setPreviewIntervalMs(ms: Int) {
+        val launchWriter = synchronized(connectLock) {
+            _previewIntervalMs.value = ms; previewIntervalWriteSeq++; previewIntervalPending = ms to previewIntervalWriteSeq
+            if (previewIntervalWriterActive) false else { previewIntervalWriterActive = true; true }
+        }
+        if (launchWriter) scope.launch(storeDispatcher) { runPreviewIntervalWriter() }
+    }
+    private fun runPreviewIntervalWriter() {
+        while (true) {
+            val pending = synchronized(connectLock) {
+                val pendingValue = previewIntervalPending; previewIntervalPending = null
+                if (pendingValue == null) previewIntervalWriterActive = false
+                pendingValue
+            } ?: return
+            val (ms, seq) = pending
+            synchronized(storeWriteLock) {
+                if (!store.savePreviewIntervalMs(ms)) {
+                    val restored = try { store.loadPreviewIntervalMs() } catch (e: Exception) { 1000 }
+                    synchronized(connectLock) { if (previewIntervalWriteSeq == seq) _previewIntervalMs.value = restored }
                 }
             }
         }

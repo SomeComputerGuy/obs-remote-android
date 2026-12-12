@@ -147,6 +147,22 @@ class SettingsStore internal constructor(private val prefs: SettingsPrefs, priva
 
     fun saveHoldDelayMs(ms: Int): Boolean = commitSingleKey(KEY_HOLD_DELAY_MS, ms.toString())
 
+    fun loadPreviewEnabled(): Boolean = try {
+        prefs.getString(KEY_PREVIEW_ENABLED) != "false"
+    } catch (e: Exception) {
+        true
+    }
+
+    fun savePreviewEnabled(enabled: Boolean): Boolean = commitSingleKey(KEY_PREVIEW_ENABLED, enabled.toString())
+
+    fun loadPreviewIntervalMs(): Int = try {
+        parsePreviewIntervalMs(prefs.getString(KEY_PREVIEW_INTERVAL_MS) ?: "") ?: PREVIEW_INTERVAL_DEFAULT_MS
+    } catch (e: Exception) {
+        PREVIEW_INTERVAL_DEFAULT_MS
+    }
+
+    fun savePreviewIntervalMs(ms: Int): Boolean = commitSingleKey(KEY_PREVIEW_INTERVAL_MS, ms.toString())
+
     private fun prefsString(key: String): String? = try { prefs.getString(key) } catch (e: Exception) { null }
     private fun SettingsPrefs.Editor.putAny(key: String, v: Any?) {
         when (v) {
@@ -195,6 +211,8 @@ class SettingsStore internal constructor(private val prefs: SettingsPrefs, priva
         const val KEY_PW_ALIAS = "pw_alias"
         const val KEY_HOLD_MODE = "hold_mode_enabled"
         const val KEY_HOLD_DELAY_MS = "hold_delay_ms"
+        const val KEY_PREVIEW_ENABLED = "preview_enabled"
+        const val KEY_PREVIEW_INTERVAL_MS = "preview_interval_ms"
         const val ALIAS = "obsr_password"
         const val ALIAS_ALT = "obsr_password_2"
         private val KEYS = listOf(KEY_URL, KEY_PW_IV, KEY_PW_CT, KEY_PW_ALIAS)
@@ -255,6 +273,14 @@ internal fun parseHoldDelayMs(text: String): Int? {
     val trimmed = text.trim()
     if (trimmed.isEmpty() || trimmed.any { it !in '0'..'9' }) return null
     return trimmed.toIntOrNull()?.takeIf { it in 0..1000 }
+}
+
+internal const val PREVIEW_INTERVAL_DEFAULT_MS = 1000
+
+internal fun parsePreviewIntervalMs(text: String): Int? {
+    val trimmed = text.trim()
+    if (trimmed.isEmpty() || trimmed.any { it !in '0'..'9' }) return null
+    return trimmed.toIntOrNull()?.takeIf { it in 100..5000 }
 }
 
 internal fun isBadKeyError(e: Throwable): Boolean {

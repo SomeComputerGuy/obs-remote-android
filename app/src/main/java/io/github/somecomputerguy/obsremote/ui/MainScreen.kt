@@ -59,6 +59,7 @@ fun MainScreen(viewModel: AppViewModel) {
     val displaySceneState by viewModel.displayScenes.collectAsStateWithLifecycle()
     val holdMode by viewModel.holdMode.collectAsStateWithLifecycle()
     val holdDelayMs by viewModel.holdDelayMs.collectAsStateWithLifecycle()
+    val previewEnabled by viewModel.previewEnabled.collectAsStateWithLifecycle()
     val saved by viewModel.savedSettings.collectAsStateWithLifecycle()
     val draft by viewModel.draft.collectAsStateWithLifecycle()
     val shouldBeConnected by viewModel.shouldBeConnected.collectAsStateWithLifecycle()
@@ -192,10 +193,13 @@ fun MainScreen(viewModel: AppViewModel) {
                     }
                 }
                 if (maxWidth > maxHeight) {
-                    Row(Modifier.fillMaxSize()) { previewPane(Modifier.weight(1f)); sceneGrid(Modifier.weight(1f)) }
+                    Row(Modifier.fillMaxSize()) {
+                        if (previewEnabled) previewPane(Modifier.weight(1f))
+                        sceneGrid(Modifier.weight(1f))
+                    }
                 } else {
                     Column(Modifier.fillMaxSize()) {
-                        previewPane(Modifier.fillMaxWidth())
+                        if (previewEnabled) previewPane(Modifier.fillMaxWidth())
                         sceneGrid(Modifier.weight(1f).fillMaxWidth())
                     }
                 }
