@@ -3,6 +3,7 @@ package io.github.somecomputerguy.obsremote.obs
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import okhttp3.*
+import okio.ByteString
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URI
@@ -27,6 +28,9 @@ class ObsRequestException(val code: Int, message: String) : Exception(message)
 
 internal fun isCollectionChangingFailure(e: Throwable?): Boolean =
     e is ObsRequestException && e.code == -1 && e.message == "Scene collection changing"
+
+internal fun isNotReadyFailure(e: Throwable?): Boolean =
+    e is ObsRequestException && e.code == 207
 
 class ObsClient(
     private val scope: CoroutineScope,
@@ -321,7 +325,7 @@ class ObsClient(
             } catch (e: Exception) {
                 val (stale, paused) = synchronized(lock) {
                     (gen != generation || terminalLatch || _connection.value !is ConnectionState.Connected) to
-                        (collectionChanging || isCollectionChangingFailure(e))
+                        (collectionChanging || isCollectionChangingFailure(e) || isNotReadyFailure(e))
                 }
                 if (initial && !stale && !paused) {
                     failInitialLoad(gen, e)
@@ -527,10 +531,19 @@ class ObsClient(
 
     private inner class Listener(private val gen: Int, private val capturedUrl: String, private val capturedPassword: String) : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
+            val negotiated = response.header("Sec-WebSocket-Protocol")?.trim()
+            if (!negotiated.isNullOrEmpty() && negotiated != "obswebsocket.json") {
+                malformedFrame(gen, failNow = true)?.also { failPending("Invalid message", gen); it.cancel() }
+                return
+            }
             val ok = synchronized(lock) { if (gen == generation && !terminalLatch) { socket = webSocket; true } else false }
             // Start the identify budget only after the handshake: OkHttp's connectTimeout bounds the
             // handshake itself, so the two deadlines no longer race to the same expiry.
             if (ok) launchIdentifyWatchdog(gen, capturedUrl)
+        }
+
+        override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+            malformedFrame(gen, failNow = true)?.also { failPending("Invalid message", gen); it.cancel() }
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) {
@@ -765,7 +778,7 @@ class ObsClient(
             _connection.value = when (code) {
                 4009 -> ConnectionState.Failed("Wrong password", true)
                 4010 -> ConnectionState.Failed("This OBS version speaks an unsupported protocol version.", true)
-                4011 -> ConnectionState.Failed("OBS ended this session (kicked). Connect again from Settings.", true)
+                4011 -> ConnectionState.Failed("OBS ended this session (kicked). Tap Retry to connect again.", true)
                 4012 -> ConnectionState.Failed(closeMessage(code, reason), true)
                 1000 -> ConnectionState.Disconnected
                 else -> ConnectionState.Failed(closeMessage(code, reason), false)

@@ -10,7 +10,9 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import okio.ByteString
+import okio.ByteString.Companion.toByteString
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
@@ -66,6 +68,8 @@ private class FakeObs(
     var holdAllSceneListResponses: Boolean = false,
     var heldSceneListFails: Boolean = false,
     var screenshotRaw: ((String) -> String)? = null,
+    var failNextSceneListCode: Int = 600,
+    var sendBinaryAfterIdentify: Boolean = false,
 ) : WebSocketListener() {
     @Volatile var socket: WebSocket? = null
     @Volatile var identify: JSONObject? = null
@@ -129,6 +133,7 @@ private class FakeObs(
                         .put("d", JSONObject().put("negotiatedRpcVersion", 1)).toString(),
                 )
                 for (m in messagesAfterIdentify) webSocket.send(m)
+                if (sendBinaryAfterIdentify) webSocket.send(byteArrayOf(1, 2, 3).toByteString())
             }
             6 -> onRequest(webSocket, d)
         }
@@ -158,7 +163,7 @@ private class FakeObs(
                     respond(ws, type, id)
                 } else if (failSceneList || failNextSceneLists > 0) {
                     if (failNextSceneLists > 0) failNextSceneLists--
-                    respond(ws, type, id, ok = false, code = 600, comment = "boom")
+                    respond(ws, type, id, ok = false, code = failNextSceneListCode, comment = "boom")
                 } else {
                     val resp = JSONObject()
                         .put("currentProgramSceneName", programScene ?: JSONObject.NULL)
@@ -498,7 +503,7 @@ class ObsClientTest {
     @Test
     fun close4011And4010And4012AreTerminal() = runBlocking {
         for ((code, message) in listOf(
-            4011 to "OBS ended this session (kicked). Connect again from Settings.",
+            4011 to "OBS ended this session (kicked). Tap Retry to connect again.",
             4010 to "This OBS version speaks an unsupported protocol version.",
             4012 to "Connection closed (4012): Unsupported feature",
         )) {
@@ -600,6 +605,8 @@ class ObsClientTest {
         assertTrue(!isCollectionChangingFailure(ObsRequestException(-1, "Timed out")) &&
             !isCollectionChangingFailure(IllegalStateException("Scene collection changing")) &&
             !isCollectionChangingFailure(null))
+        assertTrue(isNotReadyFailure(ObsRequestException(207, "OBS is not ready to perform the request.")))
+        assertTrue(!isNotReadyFailure(ObsRequestException(600, "boom")) && !isNotReadyFailure(null))
     }
 
     @Test
@@ -1237,6 +1244,36 @@ class ObsClientTest {
         assertEquals(ConnectionState.Connected, client.connection.value)
         repeat(3) { fake.socket?.send("not json {{{") }
         val failed = awaitFailed(client); assertFalse(failed.authFailed); assertEquals("Server sent invalid messages", failed.message)
+    }
+    @Test fun binaryFrameAfterIdentifyFailsConnection() = runBlocking {
+        val fake = FakeObs(sendBinaryAfterIdentify = true); val client = newClient()
+        client.connect(startServer(fake), "testpassword")
+        val failed = awaitFailed(client); assertFalse(failed.authFailed); assertEquals("Server sent invalid messages", failed.message)
+        assertEquals(SceneState(), client.scenes.value)
+    }
+    @Test fun unsupportedSubprotocolFailsConnection() = runBlocking {
+        val fake = FakeObs(sendHello = false); var listener: WebSocketListener? = null; var sock: WebSocket? = null
+        val http = object : OkHttpClient() { override fun newWebSocket(r: Request, l: WebSocketListener): WebSocket { listener = l; return super.newWebSocket(r, l).also { sock = it } } }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default); scopes += scope; val client = ObsClient(scope, http).also { clients += it }
+        val url = startServer(fake)
+        client.connect(url, "testpassword")
+        val resp = Response.Builder().request(Request.Builder().url(url).build())
+            .protocol(Protocol.HTTP_1_1).code(101).message("Switching Protocols")
+            .addHeader("Sec-WebSocket-Protocol", "obswebsocket.msgpack").build()
+        listener!!.onOpen(sock!!, resp)
+        val failed = awaitFailed(client); assertFalse(failed.authFailed); assertEquals("Server sent invalid messages", failed.message)
+    }
+    @Test fun notReady207RetriesSceneListInsteadOfFailing() = runBlocking {
+        val fake = FakeObs(failNextSceneLists = 2, failNextSceneListCode = 207); val client = newClient()
+        client.connect(startServer(fake), "testpassword"); awaitConnected(client)
+        val state = awaitScenes(client) { it.scenes.isNotEmpty() }
+        assertEquals(listOf("Scene C", "Scene B", "Scene A"), state.scenes)
+        assertEquals(ConnectionState.Connected, client.connection.value)
+        fake.scenes = listOf("New A" to 0, "New B" to 1); fake.programScene = "New B"; fake.failNextSceneLists = 1
+        client.refresh()
+        val state2 = awaitScenes(client) { it.scenes == listOf("New B", "New A") }
+        assertEquals("New B", state2.programScene)
+        assertEquals(ConnectionState.Connected, client.connection.value)
     }
     @Test fun failureTextCleanedTruncatedAndUrlRedacted() = runBlocking {
         val fake = FakeObs(); var listener: WebSocketListener? = null; var sock: WebSocket? = null
