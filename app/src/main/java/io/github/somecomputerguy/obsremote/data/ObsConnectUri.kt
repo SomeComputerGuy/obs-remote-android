@@ -42,6 +42,7 @@ object ObsConnectUri {
                 out.write(hi * 16 + lo); i += 3
             } else {
                 val cp = s.codePointAt(i)
+                if (cp in 0xD800..0xDFFF) return null
                 out.write(String(Character.toChars(cp)).toByteArray(StandardCharsets.UTF_8))
                 i += Character.charCount(cp)
             }
