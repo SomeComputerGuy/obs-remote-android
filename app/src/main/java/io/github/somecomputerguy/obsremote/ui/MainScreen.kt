@@ -50,7 +50,7 @@ fun MainScreen(viewModel: AppViewModel) {
     val shouldBeConnected by viewModel.shouldBeConnected.collectAsStateWithLifecycle()
     val scenesLoaded by viewModel.scenesLoaded.collectAsStateWithLifecycle()
     val previewStale by viewModel.previewStale.collectAsStateWithLifecycle()
-    val host = saved?.url?.let(::hostOf)
+    val host = (draft ?: saved)?.url?.let(::hostOf)
     val statusText = when (val conn = connection) {
         is ConnectionState.Connecting -> stringResource(R.string.status_connecting)
         is ConnectionState.Connected ->
@@ -110,6 +110,7 @@ fun MainScreen(viewModel: AppViewModel) {
                         Text(
                             stringResource(R.string.cant_connect, bannerMessage), style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.weight(1f),
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                         TextButton(onClick = { viewModel.retry() }, Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.retry)) }
                         TextButton(onClick = { viewModel.openSettings() }, Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.settings)) }
@@ -162,7 +163,7 @@ private fun PreviewPane(
     val preview by previewFlow.collectAsStateWithLifecycle()
     val frame = preview
     Column(modifier.padding(12.dp)) {
-        Text(stringResource(R.string.program_label, label ?: "-"), style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(bottom = 8.dp))
+        Text(stringResource(R.string.program_label, label ?: "-"), style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(bottom = 8.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
         val aspect = frame?.takeIf { it.height > 0 }?.let { it.width.toFloat() / it.height } ?: (16f / 9f)
         BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             val cap = if (maxPreviewHeight != Dp.Unspecified) maxPreviewHeight else maxHeight
@@ -197,7 +198,7 @@ private fun SceneGrid(scenes: List<String>, programScene: String?, enabled: Bool
         items(scenes, key = { it }) { name ->
             val buttonModifier = Modifier.padding(4.dp).heightIn(min = 48.dp)
             if (name == programScene) {
-                Button(onClick = { onSceneClick(name) }, enabled = enabled, modifier = buttonModifier) {
+                Button(onClick = {}, enabled = enabled, modifier = buttonModifier) {
                     Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
                     Text(name, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(horizontal = 4.dp))
                     Text(stringResource(R.string.live), style = MaterialTheme.typography.labelSmall)
