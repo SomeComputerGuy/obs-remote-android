@@ -58,6 +58,7 @@ class MainActivity : ComponentActivity() {
                 }
                 val context = LocalContext.current
                 var notificationAskedThisEpisode by rememberSaveable { mutableStateOf(false) }
+                var startedTick by rememberSaveable { mutableStateOf(0) }
                 var notificationEverAsked by rememberSaveable { mutableStateOf(false) }
                 var rationaleBefore by rememberSaveable { mutableStateOf(false) }
                 var firstAskPending by rememberSaveable { mutableStateOf(false) }
@@ -68,7 +69,7 @@ class MainActivity : ComponentActivity() {
                         notificationDenialSnackbar(rationaleBefore, this@MainActivity.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS), firstAskPending)
                     ) viewModel.reportNotificationDenied()
                 }
-                LaunchedEffect(shouldBeConnected) {
+                LaunchedEffect(shouldBeConnected, startedTick) {
                     if (!shouldBeConnected) { notificationAskedThisEpisode = false; return@LaunchedEffect }
                     if (notificationAskedThisEpisode || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
                         context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return@LaunchedEffect
@@ -77,7 +78,7 @@ class MainActivity : ComponentActivity() {
                     notificationAskedThisEpisode = true
                     if (runCatching { notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }.isSuccess) notificationEverAsked = true else notificationAskedThisEpisode = false
                 }
-                LifecycleEventEffect(Lifecycle.Event.ON_START) { viewModel.onStart() }
+                LifecycleEventEffect(Lifecycle.Event.ON_START) { notificationAskedThisEpisode = false; startedTick++; viewModel.onStart() }
                 LifecycleEventEffect(Lifecycle.Event.ON_STOP) { if (!isChangingConfigurations) viewModel.onStop() }
                 Scaffold(snackbarHost = {
                     SnackbarHost(snackbarHostState) { data ->

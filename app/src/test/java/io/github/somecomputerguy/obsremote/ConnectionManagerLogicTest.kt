@@ -80,6 +80,14 @@ class ConnectionManagerLogicTest {
         assertTrue(promotionSaveStale(1, 1, null, settings))
         assertTrue(promotionSaveStale(1, 1, other, settings))
     }
+    @Test fun promotionRestoreDraftOnlyWhenClaimIntactAndNoDraft() {
+        val settings = ConnectionSettings("ws://a:4455", "pw")
+        val other = ConnectionSettings("ws://b:4455", "pw")
+        assertTrue(promotionRestoreDraft(settings, null, settings))
+        assertFalse(promotionRestoreDraft(settings, other, settings))
+        assertFalse(promotionRestoreDraft(other, null, settings))
+        assertFalse(promotionRestoreDraft(null, null, settings))
+    }
     @Test fun screenshotSampleSizeDownsamplesToRequestedWidth() {
         assertEquals(1, screenshotSampleSize(640, 360, 640))
         assertEquals(2, screenshotSampleSize(1_920, 1_080, 640))
