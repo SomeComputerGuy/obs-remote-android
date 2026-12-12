@@ -32,21 +32,6 @@ android {
         versionName = obsrVersion
     }
 
-    signingConfigs {
-        create("release") {
-            val storeFilePath = System.getenv("OBSR_KEYSTORE")?.takeIf { it.isNotEmpty() }
-            val storePass = System.getenv("OBSR_KEYSTORE_PASSWORD")?.takeIf { it.isNotEmpty() }
-            val keyAliasName = System.getenv("OBSR_KEY_ALIAS")?.takeIf { it.isNotEmpty() }
-            val keyPass = System.getenv("OBSR_KEY_PASSWORD")?.takeIf { it.isNotEmpty() }
-            if (storeFilePath != null && storePass != null && keyAliasName != null && keyPass != null) {
-                storeFile = file(storeFilePath)
-                storePassword = storePass
-                keyAlias = keyAliasName
-                keyPassword = keyPass
-            }
-        }
-    }
-
     buildTypes {
         release {
             isMinifyEnabled = true
@@ -55,9 +40,6 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
-            if (signingConfigs.getByName("release").storeFile != null) {
-                signingConfig = signingConfigs.getByName("release")
-            }
         }
     }
 
