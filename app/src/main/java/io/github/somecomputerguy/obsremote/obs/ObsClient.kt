@@ -31,6 +31,7 @@ class ObsClient(
     internal val requestTimeoutMs: Long = 10_000L,
     internal val identifyTimeoutMs: Long = 10_000L,
     internal val initialLoadTimeoutMs: Long = 10_000L,
+    internal val initialDeadlineMs: Long = 30_000L,
 ) {
     private val _connection = MutableStateFlow<ConnectionState>(ConnectionState.Disconnected)
     val connection: StateFlow<ConnectionState> = _connection.asStateFlow()
@@ -54,6 +55,8 @@ class ObsClient(
     private var refreshWake: CompletableDeferred<Unit>? = null
     private var refreshInitial = false
     private var collectionChanging = false
+    private var initialDeadlineNs = 0L
+    private var malformedStreak = 0
     private val pending = ConcurrentHashMap<String, Pair<Int, CompletableDeferred<JSONObject>>>()
 
     fun connect(url: String, password: String) {
@@ -67,6 +70,7 @@ class ObsClient(
             identified = false
             collectionChanging = false
             eventVersion = 0L
+            initialDeadlineNs = 0L; malformedStreak = 0
             refreshJob?.cancel()
             refreshJob = null
             identifyJob?.cancel()
@@ -91,7 +95,7 @@ class ObsClient(
                 if (gen == generation && !terminalLatch) {
                     terminalLatch = true
                     clearScenesLocked()
-                    _connection.value = ConnectionState.Failed("Invalid server address: ${e.message?.takeIf { it.isNotBlank() } ?: url}", false)
+                    _connection.value = ConnectionState.Failed("Invalid server address: ${hostPortFor(url)}", false)
                 }
             }
             return
@@ -109,7 +113,7 @@ class ObsClient(
                 if (gen == generation && !terminalLatch) {
                     terminalLatch = true
                     clearScenesLocked()
-                    val detail = clean(e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName)
+                    val detail = redacted(e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName, url)
                     _connection.value = ConnectionState.Failed("Can't connect to ${hostPortFor(url)}: $detail", false)
                 }
             }
@@ -235,6 +239,7 @@ class ObsClient(
     private fun launchRefresh(gen: Int, initial: Boolean) {
         synchronized(lock) {
             if (gen != generation || terminalLatch) return
+            if (initial && initialDeadlineNs == 0L) initialDeadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(initialDeadlineMs)
             if (refreshJob?.isActive == true) {
                 refreshDirty = true
                 if (initial) refreshInitial = true
@@ -256,7 +261,8 @@ class ObsClient(
             val initial = synchronized(lock) { refreshInitial }
             var success = false
             try {
-                refreshScenes(gen, if (initial) initialLoadTimeoutMs else requestTimeoutMs)
+                refreshScenes(gen, if (initial) initialLoadTimeoutMs else requestTimeoutMs,
+                    synchronized(lock) { if (initial) initialDeadlineNs else 0L })
                 failures = 0
                 success = true
             } catch (e: CancellationException) {
@@ -319,13 +325,15 @@ class ObsClient(
         ws?.cancel()
     }
 
-    private suspend fun refreshScenes(gen: Int, timeoutMs: Long) {
+    private suspend fun refreshScenes(gen: Int, timeoutMs: Long, deadlineNs: Long = 0L) {
         while (true) {
+            val remainingMs = if (deadlineNs == 0L) timeoutMs else TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime())
+            if (deadlineNs != 0L && remainingMs <= 0) throw ObsRequestException(-1, "Timed out loading scene list")
             val versionAtRequest = synchronized(lock) {
                 if (gen != generation || terminalLatch) throw CancellationException("Stale connection")
                 eventVersion
             }
-            val data = request("GetSceneList", null, timeoutMs)
+            val data = request("GetSceneList", null, minOf(timeoutMs, remainingMs))
             val scenesArr = data.optJSONArray("scenes") ?: throw ObsRequestException(-1, "Missing scenes in scene list response")
             val program = if (data.isNull("currentProgramSceneName")) null
                 else data.optString("currentProgramSceneName").ifEmpty { null }
@@ -353,6 +361,24 @@ class ObsClient(
     }
 
     private fun clean(text: String): String = text.replace(Regex("\\s+"), " ").trim().take(200)
+
+    private fun redacted(text: String, url: String): String {
+        val hp = hostPortFor(url)
+        return clean(text.replace(url, hp).replace(Regex("""\S+://\S+"""), hp))
+    }
+
+    private fun malformedFrame(gen: Int): WebSocket? {
+        var toCancel: WebSocket? = null
+        synchronized(lock) {
+            if (gen != generation || terminalLatch || !identified) return null
+            if (++malformedStreak >= 3) {
+                terminalLatch = true; identified = false; malformedStreak = 0
+                toCancel = socket; socket = null; clearScenesLocked()
+                _connection.value = ConnectionState.Failed("Server sent invalid messages", false)
+            }
+        }
+        return toCancel
+    }
 
     private fun parseSceneNames(arr: JSONArray?): List<String> {
         if (arr == null) return emptyList()
@@ -405,27 +431,34 @@ class ObsClient(
                 }
                 return
             }
-            val msg = try {
-                JSONObject(text)
-            } catch (e: StackOverflowError) {
-                return
-            } catch (e: Exception) {
+            val msg: JSONObject? = try { JSONObject(text) } catch (e: Exception) { null } catch (e: StackOverflowError) { null }
+            val d = msg?.optJSONObject("d")
+            if (msg == null || d == null) {
+                malformedFrame(gen)?.also { failPending("Invalid message", gen); it.cancel() }
                 return
             }
-            val d = msg.optJSONObject("d") ?: return
+            var parsedScenes: List<String>? = null
+            var preAuth: String? = null
+            if (msg.optInt("op", -1) == 5 && d.optString("eventType") == "SceneListChanged") {
+                parsedScenes = d.optJSONObject("eventData")?.optJSONArray("scenes")?.let { parseSceneNames(it) }
+            } else if (msg.optInt("op", -1) == 0) {
+                val a = d.optJSONObject("authentication"); val s = a?.opt("salt") as? String; val c = a?.opt("challenge") as? String
+                if (capturedPassword.isNotEmpty() && !s.isNullOrEmpty() && !c.isNullOrEmpty()) preAuth = authResponse(capturedPassword, s, c)
+            }
             var failMessage: String? = null
             var completion: (() -> Unit)? = null
             synchronized(lock) {
                 if (gen != generation || terminalLatch) return
+                malformedStreak = 0
                 when (msg.optInt("op", -1)) {
-                    0 -> failMessage = onHello(webSocket, d)
+                    0 -> failMessage = onHello(webSocket, d, preAuth)
                     2 -> if (identifySent && !identified) {
                         identified = true
                         identifyJob?.cancel(); identifyJob = null
                         _connection.value = ConnectionState.Connected
                         launchRefresh(gen, initial = true)
                     }
-                    5 -> if (identified) onEvent(d)
+                    5 -> if (identified) onEvent(d, parsedScenes)
                     7 -> completion = onResponse(d)
                 }
             }
@@ -463,13 +496,13 @@ class ObsClient(
                 identified = false
                 socket = null
                 clearScenesLocked()
-                val detail = t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
+                val detail = redacted(t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName, capturedUrl)
                 _connection.value = ConnectionState.Failed("Can't connect to ${hostPortFor(capturedUrl)}: $detail", false)
             }
             failPending("Connection failed", gen)
         }
 
-        private fun onHello(ws: WebSocket, d: JSONObject): String? {
+        private fun onHello(ws: WebSocket, d: JSONObject, preAuth: String?): String? {
             if (identifySent) return null
             identifySent = true
             val auth = d.optJSONObject("authentication")
@@ -494,7 +527,7 @@ class ObsClient(
                     _connection.value = ConnectionState.Failed("Server sent invalid authentication data", false)
                     ws.close(1000, "Invalid authentication data"); return "Invalid authentication data"
                 }
-                identify.put("authentication", authResponse(capturedPassword, salt, challenge))
+                identify.put("authentication", preAuth ?: authResponse(capturedPassword, salt, challenge))
             }
             val sent = try {
                 ws.send(JSONObject().put("op", 1).put("d", identify).toString())
@@ -509,7 +542,7 @@ class ObsClient(
             return null
         }
 
-        private fun onEvent(d: JSONObject) {
+        private fun onEvent(d: JSONObject, parsedScenes: List<String>?) {
             val data = d.optJSONObject("eventData")
             when (d.optString("eventType")) {
                 "CurrentProgramSceneChanged" -> {
@@ -520,10 +553,9 @@ class ObsClient(
                     }
                 }
                 "SceneListChanged" -> {
-                    val arr = data?.optJSONArray("scenes")
-                    if (arr != null) {
+                    if (parsedScenes != null) {
                         eventVersion++
-                        _scenes.update { it.copy(scenes = parseSceneNames(arr)) }
+                        _scenes.update { it.copy(scenes = parsedScenes) }
                     }
                 }
                 "CurrentSceneCollectionChanging" -> {
@@ -583,7 +615,7 @@ class ObsClient(
 
         internal fun hostPortFor(url: String): String {
             val uri = try { URI(url) } catch (e: Exception) { null }
-            val authority = uri?.authority?.substringAfterLast("@")
+            val authority = (uri?.authority ?: url.substringAfter("://", url).substringBefore("/").substringBefore("?").substringBefore("#")).substringAfterLast("@")
             val authorityPort = authority?.let { auth ->
                 (if (auth.startsWith("[")) auth.substringAfter("]:", "") else auth.substringAfterLast(":", "")).toIntOrNull()
             }
