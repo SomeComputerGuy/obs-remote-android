@@ -31,4 +31,9 @@
     <string name="no_scenes">No scenes</string>
     <string name="scene_switch_failed">Couldn\'t switch scene</string>
     <string name="obs_rejected">OBS rejected the request</string>
+    <string name="password_unreadable">The saved password could not be read. Enter it again.</string>
+    <string name="settings_save_failed">Couldn\'t save the connection settings. They may not be remembered.</string>
+    <string name="settings_clear_failed">Couldn\'t delete the saved settings.</string>
+    <string name="disconnect">Disconnect</string>
+    <string name="notification_channel_connection">Connection</string>
 </resources>

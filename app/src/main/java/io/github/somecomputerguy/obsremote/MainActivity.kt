@@ -1,13 +1,23 @@
 package io.github.somecomputerguy.obsremote
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -26,6 +36,22 @@ class MainActivity : ComponentActivity() {
             ObsRemoteTheme {
                 val viewModel: AppViewModel = viewModel()
                 val screen by viewModel.screen.collectAsStateWithLifecycle()
+                val shouldBeConnected by viewModel.shouldBeConnected.collectAsStateWithLifecycle()
+                val context = LocalContext.current
+                var askedNotifications by rememberSaveable { mutableStateOf(false) }
+                val notificationLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.RequestPermission(),
+                ) { askedNotifications = true }
+                LaunchedEffect(shouldBeConnected) {
+                    if (shouldBeConnected && !askedNotifications &&
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+                        PackageManager.PERMISSION_GRANTED
+                    ) {
+                        askedNotifications = true
+                        notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                }
                 LifecycleEventEffect(Lifecycle.Event.ON_START) { viewModel.onStart() }
                 LifecycleEventEffect(Lifecycle.Event.ON_STOP) { if (!isChangingConfigurations) viewModel.onStop() }
                 Surface(Modifier.fillMaxSize()) {
