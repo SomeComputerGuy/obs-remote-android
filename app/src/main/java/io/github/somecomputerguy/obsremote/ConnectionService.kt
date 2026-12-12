@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 class ConnectionService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var manager: ConnectionManager
+    @Volatile private var stopped = false
     private var lastText: String? = null
     override fun onBind(intent: Intent?): IBinder? = null
     override fun onCreate() {
@@ -21,35 +22,42 @@ class ConnectionService : Service() {
         startForegroundWith(buildNotification(text)); lastText = text
         scope.launch {
             manager.shouldBeConnected.collect { connected ->
-                if (!connected && !manager.shouldBeConnected.value) { stopForegroundCompat(); stopSelf() }
+                if (!connected && !manager.shouldBeConnected.value) { stopped = true; stopForegroundCompat(); stopSelf() }
             }
         }
         scope.launch {
             combine(manager.connection, manager.scenes, manager.draft, manager.savedSettings) { _, _, _, _ -> currentText() }
                 .distinctUntilChanged()
                 .collect { text ->
-                    if (text == lastText) return@collect
-                    val updated = withContext(Dispatchers.Default) {
-                        try {
-                            val nm = getSystemService(NotificationManager::class.java)
-                            if (nm?.activeNotifications?.any { it.id == NOTIFICATION_ID } == true) nm.notify(NOTIFICATION_ID, buildNotification(text))
-                            else startForegroundWith(buildNotification(text))
-                            true
-                        } catch (e: Exception) { false }
-                    }
+                    if (text == lastText || stopped) return@collect
+                    val notification = withContext(Dispatchers.Default) {
+                        try { buildNotification(text) } catch (e: Exception) { null }
+                    } ?: return@collect
+                    if (stopped) return@collect
+                    val updated = try {
+                        val nm = getSystemService(NotificationManager::class.java)
+                        if (nm?.activeNotifications?.any { it.id == NOTIFICATION_ID } == true) nm.notify(NOTIFICATION_ID, notification)
+                        else startForegroundWith(notification)
+                        true
+                    } catch (e: Exception) { false }
                     if (updated) lastText = text
                 }
         }
     }
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_DISCONNECT) {
+            stopped = true
             manager.disconnectByUser(); stopSelf(startId); return START_NOT_STICKY
         }
+        val wantConnected = manager.shouldBeConnected.value
+        stopped = !wantConnected
         val text = currentText()
         startForegroundWith(buildNotification(text)); lastText = text
+        if (!wantConnected) { stopForegroundCompat(); stopSelf(startId) }
         return START_NOT_STICKY
     }
     override fun onDestroy() {
+        stopped = true
         scope.cancel()
         stopForegroundCompat()
         super.onDestroy()
@@ -69,7 +77,8 @@ class ConnectionService : Service() {
         val openPi = PendingIntent.getActivity(this, 0, openIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val disconnectPi = PendingIntent.getService(this, 1, Intent(this, ConnectionService::class.java).setAction(ACTION_DISCONNECT), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val builder = Notification.Builder(this, CHANNEL_ID).setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(text).setContentIntent(openPi).setOngoing(true)
+            .setContentTitle(text).setContentIntent(openPi).setOngoing(true).setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setPublicVersion(Notification.Builder(this, CHANNEL_ID).setSmallIcon(R.drawable.ic_notification).setContentTitle("OBS Remote: connected").build())
             .addAction(Notification.Action.Builder(Icon.createWithResource(this, R.drawable.ic_notification), getString(R.string.disconnect), disconnectPi).build())
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
         return builder.build()
