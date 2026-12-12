@@ -216,15 +216,20 @@ class ObsClient(
                 val stale = synchronized(lock) { gen != generation || terminalLatch }
                 if (initial && !stale) failInitialLoad(gen, e)
             }
+            val myJob = currentCoroutineContext()[Job]
             val again = synchronized(lock) {
-                refreshInitial = false
-                if (gen != generation || terminalLatch || !refreshDirty) {
-                    refreshJob = null
-                    refreshDirty = false
+                if (refreshJob !== myJob || gen != generation) {
                     false
                 } else {
-                    refreshDirty = false
-                    true
+                    refreshInitial = false
+                    if (terminalLatch || !refreshDirty) {
+                        refreshJob = null
+                        refreshDirty = false
+                        false
+                    } else {
+                        refreshDirty = false
+                        true
+                    }
                 }
             }
             if (!again) return
@@ -367,7 +372,7 @@ class ObsClient(
 
         private fun onHello(ws: WebSocket, d: JSONObject): String? {
             val auth = d.optJSONObject("authentication")
-            val identify = JSONObject().put("rpcVersion", 1).put("eventSubscriptions", 4)
+            val identify = JSONObject().put("rpcVersion", 1).put("eventSubscriptions", 6)
             if (auth != null) {
                 if (capturedPassword.isEmpty()) {
                     terminalLatch = true
@@ -408,7 +413,7 @@ class ObsClient(
                         _scenes.update { it.copy(scenes = names) }
                     }
                 }
-                "SceneCreated", "SceneRemoved", "SceneNameChanged" -> {
+                "SceneCreated", "SceneRemoved", "SceneNameChanged", "CurrentSceneCollectionChanged" -> {
                     eventVersion++
                     launchRefresh(gen, initial = false)
                 }

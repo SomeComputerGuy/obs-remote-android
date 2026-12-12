@@ -57,6 +57,7 @@ private class FakeObs(
     @Volatile var socket: WebSocket? = null
     @Volatile var identify: JSONObject? = null
     @Volatile var lastSetScene: String? = null
+    @Volatile var lastScreenshot: JSONObject? = null
     val identifyReceived = CompletableDeferred<Unit>()
     val setSceneReceived = CompletableDeferred<Unit>()
     val closedReceived = CompletableDeferred<Unit>()
@@ -162,6 +163,7 @@ private class FakeObs(
                 }
             }
             "GetSourceScreenshot" -> {
+                lastScreenshot = data
                 if (screenshotFail) {
                     respond(ws, type, id, ok = false, code = 600, comment = "no screenshot")
                 } else {
@@ -241,7 +243,7 @@ class ObsClientTest {
         withTimeout(5_000) { fake.identifyReceived.await() }
         assertEquals("dcZqJ2YGSFz3S+FGqE35p+YQicfUQd4MxuGZgkBqz+w=", fake.identify?.optString("authentication"))
         assertEquals(1, fake.identify?.optInt("rpcVersion"))
-        assertEquals(4, fake.identify?.optInt("eventSubscriptions"))
+        assertEquals(6, fake.identify?.optInt("eventSubscriptions"))
         val state = awaitScenes(client) { it.scenes.isNotEmpty() }
         assertEquals(listOf("Scene C", "Scene B", "Scene A"), state.scenes)
         assertEquals("Scene B", state.programScene)
@@ -329,6 +331,10 @@ class ObsClientTest {
         awaitConnected(client)
         val bytes = client.screenshot("Scene B", 640)
         assertArrayEquals(fake.screenshotBytes, bytes)
+        assertEquals("Scene B", fake.lastScreenshot?.optString("sourceName"))
+        assertEquals("jpg", fake.lastScreenshot?.optString("imageFormat"))
+        assertEquals(640, fake.lastScreenshot?.optInt("imageWidth"))
+        assertEquals(70, fake.lastScreenshot?.optInt("imageCompressionQuality"))
         val offline = newClient()
         assertNull(offline.screenshot("Scene B", 640))
     }
@@ -521,6 +527,21 @@ class ObsClientTest {
         val state = awaitScenes(client) { it.scenes.contains("Scene D") }
         assertEquals(listOf("Scene D", "Scene C", "Scene B", "Scene A"), state.scenes)
         assertEquals("Scene D", state.programScene)
+    }
+
+    @Test
+    fun sceneCollectionChangedTriggersRefresh() = runBlocking {
+        val fake = FakeObs()
+        val client = newClient()
+        client.connect(startServer(fake), "testpassword")
+        awaitConnected(client)
+        awaitScenes(client) { it.programScene == "Scene B" }
+        assertEquals(6, fake.identify?.optInt("eventSubscriptions"))
+        fake.scenes = listOf("New A" to 0, "New B" to 1)
+        fake.programScene = "New A"
+        fake.sendEvent("CurrentSceneCollectionChanged", JSONObject().put("sceneCollectionName", "New"))
+        val state = awaitScenes(client) { it.scenes == listOf("New B", "New A") }
+        assertEquals("New A", state.programScene)
     }
 
     @Test
