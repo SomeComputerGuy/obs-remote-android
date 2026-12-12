@@ -12,11 +12,13 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
@@ -24,6 +26,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -39,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -47,6 +52,8 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.somecomputerguy.obsremote.R
 import io.github.somecomputerguy.obsremote.data.ObsUrl
@@ -86,11 +93,16 @@ fun SetupScreen(viewModel: AppViewModel) {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) { cameraError = null; cameraPermanentlyDenied = false; showScanner = true }
         else cameraLauncher.launch(Manifest.permission.CAMERA)
     }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            cameraPermanentlyDenied = false; cameraError = null
+        }
+    }
     val invalidAddress = stringResource(R.string.invalid_address)
     val onConnect = {
-        val normalized = ObsUrl.normalize(address)
+        val normalized = ObsUrl.normalize(viewModel.setupAddress.value)
         if (normalized == null) addressError = invalidAddress
-        else { addressError = null; viewModel.connectFromSetup(normalized, password) }
+        else { addressError = null; viewModel.connectFromSetup(normalized, viewModel.setupPassword.value) }
     }
     BackHandler(enabled = canReturn && !showScanner) { viewModel.cancelSetup() }
     val columnModifier = Modifier.fillMaxSize().systemBarsPadding().imePadding()
@@ -121,17 +133,6 @@ fun SetupScreen(viewModel: AppViewModel) {
             supportingText = { addressError?.let { Text(it) } },
             modifier = Modifier.fillMaxWidth(),
         )
-        OutlinedButton(onClick = onScan, modifier = Modifier.fillMaxWidth().padding(top = 12.dp).heightIn(min = 48.dp)) {
-            Text(stringResource(R.string.scan_qr_code))
-        }
-        cameraError?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 8.dp)) }
-        if (cameraPermanentlyDenied) {
-            Text(stringResource(R.string.camera_permission_permanently_denied), color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 8.dp))
-            TextButton(
-                onClick = { context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))) },
-                modifier = Modifier.heightIn(min = 48.dp),
-            ) { Text(stringResource(R.string.open_settings)) }
-        }
         OutlinedTextField(
             value = password,
             onValueChange = { viewModel.setSetupPassword(it) },
@@ -149,6 +150,19 @@ fun SetupScreen(viewModel: AppViewModel) {
             supportingText = { authError?.let { Text(it) } },
             modifier = Modifier.fillMaxWidth().padding(top = 4.dp).focusRequester(passwordFocus),
         )
+        OutlinedButton(onClick = onScan, modifier = Modifier.fillMaxWidth().padding(top = 12.dp).heightIn(min = 48.dp)) {
+            Icon(painterResource(R.drawable.ic_qr_code_scanner), contentDescription = null, Modifier.size(ButtonDefaults.IconSize))
+            Spacer(Modifier.size(ButtonDefaults.IconSpacing))
+            Text(stringResource(R.string.scan_qr_code))
+        }
+        cameraError?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 8.dp)) }
+        if (cameraPermanentlyDenied) {
+            Text(stringResource(R.string.camera_permission_permanently_denied), color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 8.dp))
+            TextButton(
+                onClick = { context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))) },
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) { Text(stringResource(R.string.open_settings)) }
+        }
         formError?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 8.dp)) }
         Button(
             onClick = onConnect,
