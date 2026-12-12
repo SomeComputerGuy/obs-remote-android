@@ -1,7 +1,13 @@
 package io.github.somecomputerguy.obsremote.ui
 
 import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -39,6 +45,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.somecomputerguy.obsremote.R
@@ -63,14 +70,20 @@ fun SetupScreen(viewModel: AppViewModel) {
     val passwordFocus = remember { FocusRequester() }
     var showScanner by rememberSaveable { mutableStateOf(false) }
     var cameraError by rememberSaveable(setupVisit) { mutableStateOf<String?>(null) }
+    var cameraPermanentlyDenied by rememberSaveable(setupVisit) { mutableStateOf(false) }
     val cameraNeeded = stringResource(R.string.camera_permission_needed)
     val cameraUnavailable = stringResource(R.string.camera_unavailable)
     val context = LocalContext.current
+    val onCameraDenied = {
+        if (context.findActivity()?.let { ActivityCompat.shouldShowRequestPermissionRationale(it, Manifest.permission.CAMERA) } == false) {
+            cameraPermanentlyDenied = true; cameraError = null
+        } else { cameraPermanentlyDenied = false; cameraError = cameraNeeded }
+    }
     val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) { cameraError = null; showScanner = true } else cameraError = cameraNeeded
+        if (granted) { cameraError = null; cameraPermanentlyDenied = false; showScanner = true } else onCameraDenied()
     }
     val onScan = {
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) { cameraError = null; showScanner = true }
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) { cameraError = null; cameraPermanentlyDenied = false; showScanner = true }
         else cameraLauncher.launch(Manifest.permission.CAMERA)
     }
     val invalidAddress = stringResource(R.string.invalid_address)
@@ -86,7 +99,7 @@ fun SetupScreen(viewModel: AppViewModel) {
         QrScanScreen(
             onResult = { s -> showScanner = false; viewModel.setSetupAddress(s.url); viewModel.setSetupPassword(s.password); addressError = null; viewModel.connectFromSetup(s.url, s.password) },
             onClose = { showScanner = false },
-            onError = { permissionDenied -> showScanner = false; cameraError = if (permissionDenied) cameraNeeded else cameraUnavailable },
+            onError = { permissionDenied -> showScanner = false; if (permissionDenied) onCameraDenied() else { cameraPermanentlyDenied = false; cameraError = cameraUnavailable } },
         )
         return
     }
@@ -112,6 +125,13 @@ fun SetupScreen(viewModel: AppViewModel) {
             Text(stringResource(R.string.scan_qr_code))
         }
         cameraError?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 8.dp)) }
+        if (cameraPermanentlyDenied) {
+            Text(stringResource(R.string.camera_permission_permanently_denied), color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 8.dp))
+            TextButton(
+                onClick = { context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))) },
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) { Text(stringResource(R.string.open_settings)) }
+        }
         OutlinedTextField(
             value = password,
             onValueChange = { viewModel.setSetupPassword(it) },
@@ -155,7 +175,7 @@ fun SetupScreen(viewModel: AppViewModel) {
             confirmButton = {
                 TextButton(onClick = {
                     showForgetConfirm = false; viewModel.forget()
-                    addressError = null; cameraError = null; showPassword = false
+                    addressError = null; cameraError = null; cameraPermanentlyDenied = false; showPassword = false
                 }) {
                     Text(stringResource(R.string.forget))
                 }
@@ -165,4 +185,10 @@ fun SetupScreen(viewModel: AppViewModel) {
             },
         )
     }
+}
+
+private fun Context.findActivity(): Activity? {
+    var c: Context = this
+    while (c is ContextWrapper) { if (c is Activity) return c; c = c.baseContext }
+    return c as? Activity
 }

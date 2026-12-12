@@ -38,8 +38,8 @@ object ObsConnectUri {
             val c = s[i]
             if (c == '%') {
                 if (i + 2 >= s.length) return null
-                val hi = s[i + 1].digitToIntOrNull(16) ?: return null
-                val lo = s[i + 2].digitToIntOrNull(16) ?: return null
+                val hi = hexVal(s[i + 1]) ?: return null
+                val lo = hexVal(s[i + 2]) ?: return null
                 out.write(hi * 16 + lo); i += 3
             } else {
                 val cp = s.codePointAt(i)
@@ -50,4 +50,5 @@ object ObsConnectUri {
         }
         return try { StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(out.toByteArray())).toString() } catch (e: Exception) { null }
     }
+    private fun hexVal(c: Char): Int? = when (c) { in '0'..'9' -> c - '0'; in 'a'..'f' -> c - 'a' + 10; in 'A'..'F' -> c - 'A' + 10; else -> null }
 }

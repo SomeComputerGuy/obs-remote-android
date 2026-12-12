@@ -166,6 +166,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (!manager.settingsLoaded.value || !screenDecided) return
         val target = manager.draft.value ?: manager.savedSettings.value
         if (target == null) {
+            enteredForegroundOnce = true; wasStopped = false
             _screen.value = UiScreen.Setup
             return
         }
