@@ -1,1 +1,164 @@
 package io.github.somecomputerguy.obsremote.ui
+
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.somecomputerguy.obsremote.R
+import io.github.somecomputerguy.obsremote.obs.ConnectionState
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun MainScreen(viewModel: AppViewModel) {
+    val connection by viewModel.connection.collectAsStateWithLifecycle()
+    val sceneState by viewModel.scenes.collectAsStateWithLifecycle()
+    val preview by viewModel.preview.collectAsStateWithLifecycle()
+    val saved by viewModel.savedSettings.collectAsStateWithLifecycle()
+    val shouldBeConnected by viewModel.shouldBeConnected.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
+    LaunchedEffect(Unit) { viewModel.snackbarEvents.collect { snackbarHostState.showSnackbar(it) } }
+    val host = saved?.url?.let(::hostOf)
+    val statusText = when (val conn = connection) {
+        is ConnectionState.Connecting -> stringResource(R.string.status_connecting)
+        is ConnectionState.Connected ->
+            if (host.isNullOrEmpty()) stringResource(R.string.status_connected_generic)
+            else stringResource(R.string.status_connected, host)
+        is ConnectionState.Disconnected -> stringResource(R.string.status_disconnected)
+        is ConnectionState.Failed -> stringResource(R.string.status_failed, conn.message)
+    }
+    val bannerMessage = when (val conn = connection) {
+        is ConnectionState.Failed -> if (conn.authFailed) null else conn.message
+        is ConnectionState.Disconnected -> if (shouldBeConnected) stringResource(R.string.not_connected) else null
+        else -> null
+    }
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = {
+                    Column {
+                        Text(stringResource(R.string.app_name), style = MaterialTheme.typography.titleLarge)
+                        Text(
+                            statusText, style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.semantics { contentDescription = statusText },
+                        )
+                    }
+                },
+                actions = {
+                    IconButton(onClick = { viewModel.openSettings() }) {
+                        Icon(Icons.Default.Settings, contentDescription = stringResource(R.string.settings))
+                    }
+                },
+            )
+        },
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+    ) { innerPadding ->
+        Column(Modifier.fillMaxSize().padding(innerPadding)) {
+            if (bannerMessage != null) {
+                Surface(color = MaterialTheme.colorScheme.errorContainer) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            stringResource(R.string.cant_connect, bannerMessage), style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = { viewModel.retry() }, Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.retry)) }
+                        TextButton(onClick = { viewModel.openSettings() }, Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.settings)) }
+                    }
+                }
+            }
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                val previewPane: @Composable (Modifier) -> Unit = { mod ->
+                    PreviewPane(sceneState.programScene, preview, viewModel::reportPreviewWidth, mod)
+                }
+                val sceneGrid: @Composable (Modifier) -> Unit = { mod ->
+                    SceneGrid(sceneState.scenes, sceneState.programScene, connection is ConnectionState.Connected, viewModel::setProgramScene, mod)
+                }
+                if (maxWidth > maxHeight) {
+                    Row(Modifier.fillMaxSize()) { previewPane(Modifier.weight(1f)); sceneGrid(Modifier.weight(1f)) }
+                } else {
+                    Column(Modifier.fillMaxSize()) {
+                        previewPane(Modifier.fillMaxWidth())
+                        sceneGrid(Modifier.weight(1f).fillMaxWidth())
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PreviewPane(label: String?, preview: ImageBitmap?, onWidthPx: (Int) -> Unit, modifier: Modifier = Modifier) {
+    Column(modifier.padding(12.dp)) {
+        Text(stringResource(R.string.program_label, label ?: "-"), style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(bottom = 8.dp))
+        val aspect = preview?.takeIf { it.height > 0 }?.let { it.width.toFloat() / it.height } ?: (16f / 9f)
+        Box(
+            Modifier.fillMaxWidth().aspectRatio(aspect).background(MaterialTheme.colorScheme.surfaceVariant)
+                .onSizeChanged { onWidthPx(it.width) },
+            contentAlignment = Alignment.Center,
+        ) {
+            if (preview != null) Image(preview, stringResource(R.string.preview_description), Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+            else Text(stringResource(R.string.no_preview), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun SceneGrid(scenes: List<String>, programScene: String?, enabled: Boolean, onSceneClick: (String) -> Unit, modifier: Modifier = Modifier) {
+    if (scenes.isEmpty()) {
+        Box(modifier, contentAlignment = Alignment.Center) {
+            Text(stringResource(R.string.no_scenes), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        return
+    }
+    LazyVerticalGrid(GridCells.Adaptive(140.dp), contentPadding = PaddingValues(12.dp), modifier = modifier) {
+        items(scenes, key = { it }) { name ->
+            val buttonModifier = Modifier.padding(4.dp).heightIn(min = 48.dp)
+            if (name == programScene) {
+                Button(onClick = { onSceneClick(name) }, enabled = enabled, modifier = buttonModifier) {
+                    Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Text(name, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(horizontal = 4.dp))
+                    Text(stringResource(R.string.live), style = MaterialTheme.typography.labelSmall)
+                }
+            } else {
+                OutlinedButton(onClick = { onSceneClick(name) }, enabled = enabled, modifier = buttonModifier) {
+                    Text(name, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
+}
+
+private fun hostOf(url: String): String = url.substringAfter("://", url).substringBefore("/").substringBefore(":")
