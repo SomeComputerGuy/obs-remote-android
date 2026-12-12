@@ -137,4 +137,19 @@ class ConnectionManagerLogicTest {
     @Test fun draftValidatedForSocketNeedsMatchingSocket() { assertTrue(draftValidatedForSocket(ConnectionState.Connected, true, 7, 7)); assertFalse(draftValidatedForSocket(ConnectionState.Connected, true, 6, 7)); assertFalse(draftValidatedForSocket(ConnectionState.Connected, true, 7, -1)); assertFalse(draftValidatedForSocket(ConnectionState.Connected, false, 7, 7)); assertFalse(draftValidatedForSocket(ConnectionState.Connecting, true, 7, 7)) }
     @Test fun notificationDenialSnackbarOnlyWhenDialogShown() { assertTrue(notificationDenialSnackbar(false, true, true)); assertTrue(notificationDenialSnackbar(false, false, true)); assertTrue(notificationDenialSnackbar(true, false, false)); assertTrue(notificationDenialSnackbar(true, true, false)); assertFalse(notificationDenialSnackbar(false, false, false)) }
     @Test fun serviceStartFailureNotifiesOncePerEpisode() { assertTrue(serviceStartFailureShouldNotify(false)); assertFalse(serviceStartFailureShouldNotify(true)) }
+    @Test fun authFailureAppliesToAttemptIgnoredWhileConnectPending() {
+        val auth = ConnectionState.Failed("Wrong password", true)
+        assertFalse(authFailureAppliesToAttempt(auth, auth, 3, 3))
+        assertTrue(authFailureAppliesToAttempt(auth, auth, -1, 3))
+        assertTrue(authFailureAppliesToAttempt(auth, auth, 2, 3))
+        assertFalse(authFailureAppliesToAttempt(auth, ConnectionState.Connecting, -1, 3))
+        assertFalse(authFailureAppliesToAttempt(ConnectionState.Failed("x", false), ConnectionState.Failed("x", false), -1, 3))
+    }
+    @Test fun promotionFailureClaimIntactNeedsSameGeneration() {
+        val s = ConnectionSettings("ws://a:4455", "pw")
+        assertTrue(promotionFailureClaimIntact(s, s, 2, 2))
+        assertFalse(promotionFailureClaimIntact(s, s, 2, 3))
+        assertFalse(promotionFailureClaimIntact(null, s, 2, 2))
+        assertFalse(promotionFailureClaimIntact(ConnectionSettings("ws://b:4455", "pw"), s, 2, 2))
+    }
 }
