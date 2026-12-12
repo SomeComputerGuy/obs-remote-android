@@ -567,4 +567,33 @@ class ObsClientTest {
         withTimeout(5_000) { client.connection.first { it !is ConnectionState.Connected } }
         assertEquals(SceneState(), client.scenes.value)
     }
+
+    @Test
+    fun refreshFetchesNewSceneListWithoutEvent() = runBlocking {
+        val fake = FakeObs()
+        val client = newClient()
+        client.connect(startServer(fake), "testpassword")
+        awaitConnected(client)
+        awaitScenes(client) { it.programScene == "Scene B" }
+        fake.scenes = listOf("Alpha" to 0, "Beta" to 1)
+        fake.programScene = "Alpha"
+        client.refresh()
+        val state = awaitScenes(client) { it.scenes == listOf("Beta", "Alpha") }
+        assertEquals("Alpha", state.programScene)
+    }
+
+    @Test
+    fun refreshWhileDisconnectedIsNoOp() = runBlocking {
+        val fake = FakeObs()
+        val client = newClient()
+        client.connect(startServer(fake), "testpassword")
+        awaitConnected(client)
+        awaitScenes(client) { it.scenes.isNotEmpty() }
+        client.disconnect()
+        val requests = fake.sceneListRequests
+        client.refresh()
+        delay(300)
+        assertEquals(requests, fake.sceneListRequests)
+        assertEquals(ConnectionState.Disconnected, client.connection.value)
+    }
 }

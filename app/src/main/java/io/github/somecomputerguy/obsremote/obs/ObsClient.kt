@@ -127,6 +127,12 @@ class ObsClient(
         _connection.value = ConnectionState.Disconnected
     }
 
+    fun refresh() {
+        synchronized(lock) {
+            if (_connection.value is ConnectionState.Connected) launchRefresh(generation, initial = false)
+        }
+    }
+
     suspend fun setProgramScene(name: String) {
         request("SetCurrentProgramScene", JSONObject().put("sceneName", name))
     }
