@@ -114,7 +114,7 @@ jobs:
           "$BT/apksigner" verify --verbose "obs-remote-${GITHUB_REF_NAME}.apk"
           VER=$("$BT/aapt2" dump badging "obs-remote-${GITHUB_REF_NAME}.apk" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p" | head -n 1)
           [ "$VER" = "${GITHUB_REF_NAME#v}" ] || { echo "versionName '$VER' != tag '${GITHUB_REF_NAME#v}'"; exit 1; }
-          if [ -z "$SIGNING_CERT_SHA256" ]; then echo "::warning::SIGNING_CERT_SHA256 unset; skipping signer certificate check";
+          if [ -z "$SIGNING_CERT_SHA256" ]; then echo "::error::SIGNING_CERT_SHA256 unset; refusing to publish"; exit 1;
           else
             CERT=$("$BT/apksigner" print-certs "obs-remote-${GITHUB_REF_NAME}.apk" | sed -n 's/.*SHA-256 digest: //p' | head -n 1 | tr -d ':' | tr '[:upper:]' '[:lower:]')
             EXP=$(printf %s "$SIGNING_CERT_SHA256" | tr -d ': ' | tr '[:upper:]' '[:lower:]')
