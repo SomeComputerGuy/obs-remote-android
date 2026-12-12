@@ -38,6 +38,8 @@ import io.github.somecomputerguy.obsremote.ui.UiScreen
 import io.github.somecomputerguy.obsremote.ui.theme.ObsRemoteTheme
 import kotlinx.coroutines.CancellationException
 
+internal fun notificationDenialSnackbar(rationaleBefore: Boolean, rationaleAfter: Boolean, firstAsk: Boolean): Boolean = rationaleBefore || rationaleAfter || firstAsk
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -59,20 +61,25 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 val context = LocalContext.current
+                var notificationAskedThisEpisode by rememberSaveable { mutableStateOf(false) }
+                var notificationEverAsked by rememberSaveable { mutableStateOf(false) }
+                var rationaleBefore by rememberSaveable { mutableStateOf(false) }
+                var firstAskPending by rememberSaveable { mutableStateOf(false) }
                 val notificationLauncher = rememberLauncherForActivityResult(
                     ActivityResultContracts.RequestPermission(),
-                ) { granted -> if (!granted) viewModel.reportNotificationDenied() }
-                var notificationAsked by rememberSaveable { mutableStateOf(false) }
+                ) { granted ->
+                    if (!granted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        notificationDenialSnackbar(rationaleBefore, this@MainActivity.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS), firstAskPending)
+                    ) viewModel.reportNotificationDenied()
+                }
                 LaunchedEffect(shouldBeConnected) {
-                    if (shouldBeConnected && !notificationAsked) {
-                        notificationAsked = true
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
-                            PackageManager.PERMISSION_GRANTED
-                        ) {
-                            runCatching { notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }.onFailure { notificationAsked = false }
-                        }
-                    }
+                    if (!shouldBeConnected) { notificationAskedThisEpisode = false; return@LaunchedEffect }
+                    if (notificationAskedThisEpisode || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                        context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return@LaunchedEffect
+                    rationaleBefore = this@MainActivity.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)
+                    firstAskPending = !notificationEverAsked
+                    notificationAskedThisEpisode = true
+                    if (runCatching { notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }.isSuccess) notificationEverAsked = true else notificationAskedThisEpisode = false
                 }
                 LifecycleEventEffect(Lifecycle.Event.ON_START) { viewModel.onStart() }
                 LifecycleEventEffect(Lifecycle.Event.ON_STOP) { if (!isChangingConfigurations) viewModel.onStop() }
