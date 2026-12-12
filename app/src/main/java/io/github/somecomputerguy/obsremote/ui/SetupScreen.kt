@@ -64,9 +64,9 @@ fun SetupScreen(viewModel: AppViewModel) {
     val address by viewModel.setupAddress.collectAsStateWithLifecycle()
     val password by viewModel.setupPassword.collectAsStateWithLifecycle()
     val setupVisit by viewModel.setupVisit.collectAsStateWithLifecycle()
-    var showPassword by remember { mutableStateOf(false) }
+    var showPassword by rememberSaveable { mutableStateOf(false) }
     var addressError by rememberSaveable(setupVisit) { mutableStateOf<String?>(null) }
-    var showForgetConfirm by remember { mutableStateOf(false) }
+    var showForgetConfirm by rememberSaveable { mutableStateOf(false) }
     val passwordFocus = remember { FocusRequester() }
     var showScanner by rememberSaveable { mutableStateOf(false) }
     var cameraError by rememberSaveable(setupVisit) { mutableStateOf<String?>(null) }
