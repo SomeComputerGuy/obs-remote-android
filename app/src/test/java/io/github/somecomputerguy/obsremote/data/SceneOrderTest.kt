@@ -1,5 +1,6 @@
 package io.github.somecomputerguy.obsremote.data
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Test
 class SceneOrderTest {
     @Test fun mergeEmptySavedGivesObsOrder() {
@@ -65,5 +66,23 @@ class SceneOrderTest {
         assertEquals(sceneOrderKey("192.168.1.10:4455"), sceneOrderKey("ws://192.168.1.10:4455/"))
         assertEquals("scene_order:wss://example.com", sceneOrderKey("wss://example.com"))
         assertEquals(sceneOrderKey("wss://example.com"), sceneOrderKey("wss://example.com:443/"))
+    }
+    @Test fun normalizeServerKeyStripsQueryAndUserinfoSecrets() {
+        assertEquals("ws://h/ws", normalizeServerKey("ws://h:4455/ws?token=abc"))
+        assertEquals(normalizeServerKey("ws://h:4455/ws?token=abc"), normalizeServerKey("ws://h:4455/ws?token=rotated"))
+        assertEquals(normalizeServerKey("ws://h:4455/ws"), normalizeServerKey("ws://h:4455/ws?token=abc"))
+        assertEquals("ws://h", normalizeServerKey("ws://h:4455?token=abc"))
+        assertEquals("ws://h", normalizeServerKey("ws://h:4455/?token=abc"))
+        assertEquals("ws://h/ws", normalizeServerKey("ws://user:secret@h:4455/ws?token=abc"))
+        assertEquals("scene_order:ws://h/ws", sceneOrderKey("ws://h:4455/ws?token=abc"))
+        assertFalse(sceneOrderKey("ws://user:secret@h:4455/ws?token=abc").contains("secret"))
+        assertFalse(sceneOrderKey("ws://h:4455/ws?token=abc").contains("token"))
+        assertEquals(normalizeServerKey("ws://h:4455/ws?token=abc"), normalizeServerKey(normalizeServerKey("ws://h:4455/ws?token=abc")))
+    }
+    @Test fun legacyKeyKeepsOldQueryFormForMigration() {
+        assertEquals("scene_order:ws://h/ws?token=abc", legacySceneOrderKey("ws://h:4455/ws?token=abc"))
+        assertEquals("scene_order:ws://h?token=abc", legacySceneOrderKey("ws://h:4455?token=abc"))
+        assertEquals("scene_order:ws://h", legacySceneOrderKey("ws://h:4455"))
+        assertEquals("ws://user:secret@h:4455/ws?token=abc", legacyNormalizeServerKey("ws://user:secret@h:4455/ws?token=abc"))
     }
 }

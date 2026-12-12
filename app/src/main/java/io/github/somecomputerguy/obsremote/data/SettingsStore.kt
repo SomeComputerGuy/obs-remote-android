@@ -95,8 +95,10 @@ class SettingsStore internal constructor(private val prefs: SettingsPrefs, priva
             before = prefs.all
             val savedUrl = try { prefs.getString(KEY_URL) } catch (e: Exception) { null }
             val editor = prefs.edit().remove(KEY_URL).remove(KEY_PW_IV).remove(KEY_PW_CT).remove(KEY_PW_ALIAS)
-            if (savedUrl != null) editor.remove(sceneOrderKey(savedUrl))
-            if (extraSceneOrderUrl != null) editor.remove(sceneOrderKey(extraSceneOrderUrl))
+            for (target in listOfNotNull(savedUrl, extraSceneOrderUrl)) {
+                editor.remove(sceneOrderKey(target)); editor.remove(legacySceneOrderKey(target))
+                for (k in legacySceneOrderKeys(target)) editor.remove(k)
+            }
             editor.commit()
         } catch (e: Exception) {
             false
@@ -110,7 +112,17 @@ class SettingsStore internal constructor(private val prefs: SettingsPrefs, priva
     }
 
     fun sceneOrder(serverUrl: String): List<String> = try {
-        decodeSceneOrder(prefs.getString(sceneOrderKey(serverUrl)))
+        val newKey = sceneOrderKey(serverUrl)
+        var stored = prefs.getString(newKey)
+        if (stored == null) {
+            for (legacyKey in legacySceneOrderKeys(serverUrl)) {
+                val legacyValue = prefs.getString(legacyKey) ?: continue
+                stored = legacyValue
+                if (commitSingleKey(newKey, legacyValue)) commitSingleKey(legacyKey, null)
+                break
+            }
+        }
+        decodeSceneOrder(stored)
     } catch (e: Exception) {
         emptyList()
     }
@@ -118,15 +130,36 @@ class SettingsStore internal constructor(private val prefs: SettingsPrefs, priva
     // Presence of the stored string is the test: a corrupt/empty-decoding value still counts
     // as stored (it is cleared by reset/clearSceneOrder).
     fun hasSceneOrder(serverUrl: String): Boolean = try {
-        prefs.getString(sceneOrderKey(serverUrl)) != null
+        prefs.getString(sceneOrderKey(serverUrl)) != null || legacySceneOrderKeys(serverUrl).any { prefs.getString(it) != null }
     } catch (e: Exception) {
         false
     }
 
-    fun saveSceneOrder(serverUrl: String, order: List<String>): Boolean =
-        commitSingleKey(sceneOrderKey(serverUrl), if (order.isEmpty()) null else encodeSceneOrder(order))
+    fun saveSceneOrder(serverUrl: String, order: List<String>): Boolean {
+        var ok = commitSingleKey(sceneOrderKey(serverUrl), if (order.isEmpty()) null else encodeSceneOrder(order))
+        if (ok) for (legacyKey in legacySceneOrderKeysOrEmpty(serverUrl)) ok = commitSingleKey(legacyKey, null) && ok
+        return ok
+    }
 
-    fun clearSceneOrder(serverUrl: String): Boolean = commitSingleKey(sceneOrderKey(serverUrl), null)
+    fun clearSceneOrder(serverUrl: String): Boolean {
+        var ok = commitSingleKey(sceneOrderKey(serverUrl), null)
+        for (legacyKey in legacySceneOrderKeysOrEmpty(serverUrl)) ok = commitSingleKey(legacyKey, null) && ok
+        return ok
+    }
+
+    private fun legacySceneOrderKeysOrEmpty(serverUrl: String): List<String> = try { legacySceneOrderKeys(serverUrl) } catch (e: Exception) { emptyList() }
+
+    private fun legacySceneOrderKeys(serverUrl: String): List<String> {
+        val newKey = sceneOrderKey(serverUrl)
+        val found = mutableListOf<String>()
+        val inputLegacy = legacySceneOrderKey(serverUrl)
+        if (inputLegacy != newKey) found += inputLegacy
+        val canonical = normalizeServerKey(serverUrl)
+        for (k in prefs.all.keys) {
+            if (k.startsWith(SCENE_ORDER_PREFIX) && k != newKey && k !in found && normalizeServerKey(k.removePrefix(SCENE_ORDER_PREFIX)) == canonical) found += k
+        }
+        return found
+    }
 
     fun loadHoldMode(): Boolean = try {
         prefs.getString(KEY_HOLD_MODE) != "false"

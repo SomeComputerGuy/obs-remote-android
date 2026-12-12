@@ -36,8 +36,8 @@ object ObsUrl {
         val mappedHost = url.host
         if (':' in mappedHost) {
             if (!hostPort.startsWith("[")) return null
-            if (mappedHost.any { it in "/\\@?#%[]" || it.isWhitespace() || it.isISOControl() }) return null
-        } else if (mappedHost.any { it in "/\\@:?#%[]" || it.isWhitespace() || it.isISOControl() }) return null
+            if (mappedHost.any { it in "/\\@?#%;[]" || it.isWhitespace() || it.isISOControl() }) return null
+        } else if (mappedHost.any { it in "/\\@:?#%;[]" || it.isWhitespace() || it.isISOControl() }) return null
         if (hostPort.startsWith("[") && ']' !in hostPort) return null
         if (!hostPort.startsWith("[") && hostPort.count { it == ':' } > 1) return null
         if (hostPort.startsWith("[") && hostPort.substringAfter(']', "").let { it.isNotEmpty() && !it.startsWith(":") }) return null

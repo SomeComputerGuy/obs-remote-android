@@ -1,6 +1,7 @@
 package io.github.somecomputerguy.obsremote.data
 
 import java.util.Base64
+import java.util.Locale
 
 internal fun mergeSceneOrder(savedOrder: List<String>, obsScenes: List<String>): List<String> {
     val obsSet = obsScenes.toSet()
@@ -24,7 +25,27 @@ internal fun decodeSceneOrder(stored: String?): List<String> {
     }
 }
 
+internal const val SCENE_ORDER_PREFIX = "scene_order:"
+
 internal fun normalizeServerKey(url: String): String {
+    val base = ObsUrl.normalize(url) ?: url.trim()
+    val schemeEnd = base.indexOf("://")
+    val scheme = if (schemeEnd >= 0) base.substring(0, schemeEnd).lowercase(Locale.ROOT) else ""
+    val rest = if (schemeEnd >= 0) base.substring(schemeEnd + 3) else base
+    val authorityEnd = rest.indexOfFirst { it == '/' || it == '?' || it == '#' }.let { if (it < 0) rest.length else it }
+    var authority = rest.substring(0, authorityEnd).substringAfterLast('@')
+    val defaultPort = when (scheme) {
+        "ws" -> ":4455"
+        "wss" -> ":443"
+        else -> ""
+    }
+    if (defaultPort.isNotEmpty()) authority = authority.removeSuffix(defaultPort)
+    val path = rest.substring(authorityEnd).substringBefore('?').substringBefore('#')
+    val keptPath = if (path == "/") "" else path
+    return if (scheme.isNotEmpty()) scheme + "://" + authority + keptPath else authority + keptPath
+}
+
+internal fun legacyNormalizeServerKey(url: String): String {
     val normalized = ObsUrl.normalize(url) ?: return url
     val schemeEnd = normalized.indexOf("://")
     if (schemeEnd < 0) return normalized
@@ -43,4 +64,6 @@ internal fun normalizeServerKey(url: String): String {
     return scheme + "://" + authority + keptRemainder
 }
 
-internal fun sceneOrderKey(serverUrl: String): String = "scene_order:" + normalizeServerKey(serverUrl)
+internal fun sceneOrderKey(serverUrl: String): String = SCENE_ORDER_PREFIX + normalizeServerKey(serverUrl)
+
+internal fun legacySceneOrderKey(serverUrl: String): String = SCENE_ORDER_PREFIX + legacyNormalizeServerKey(serverUrl)

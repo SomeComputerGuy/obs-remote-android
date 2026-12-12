@@ -187,4 +187,8 @@ class ConnectionManagerLogicTest {
         assertFalse(serviceStartFailureShouldRetry(false, false))
         assertFalse(serviceStartFailureShouldRetry(false, true))
     }
+    @Test fun forgetClearsCredentialsUntilNewTargetIsSaved() {
+        assertTrue(forgetShouldClearCredentials(null))
+        assertFalse(forgetShouldClearCredentials(ConnectionSettings("ws://a:4455", "pw")))
+    }
 }

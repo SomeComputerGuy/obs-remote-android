@@ -39,6 +39,7 @@ internal fun promotionStillCurrent(draftGen: Int, generation: Int, draftSocketGe
         promotionClaimable(draft, saved, settings, previous)
 internal fun sceneOrderWriteValid(capturedEpoch: Int, forgetEpoch: Int, capturedSeq: Int, currentSeq: Int, capturedUrl: String, currentUrl: String?): Boolean =
     capturedEpoch == forgetEpoch && capturedSeq == currentSeq && capturedUrl == currentUrl
+internal fun forgetShouldClearCredentials(currentSaved: ConnectionSettings?): Boolean = currentSaved == null
 internal fun serviceStartFailureShouldRetry(current: Boolean, background: Boolean): Boolean = current && !background
 internal const val UNKNOWN_HOST = "unknown host"
 internal fun hostOfUrl(url: String): String {
@@ -368,10 +369,13 @@ class ConnectionManager private constructor(context: Context) {
         return scope.launch(storeDispatcher) {
             var cleared = false
             synchronized(storeWriteLock) {
-                val stillForgotten = synchronized(connectLock) { connectGeneration == gen && _saved.value == null && _draft.value == null }
-                cleared = if (stillForgotten) store.clear(prevDraft?.url) else {
-                    // A newer target was added meanwhile: drop only the forgotten servers'
-                    // scene orders, never wipe the new target's saved keys.
+                val currentSaved = synchronized(connectLock) { _saved.value }
+                cleared = if (forgetShouldClearCredentials(currentSaved)) store.clear(prevDraft?.url) else {
+                    // A newer target was promoted (saved) meanwhile: drop only the forgotten
+                    // servers' scene orders, never wipe the new target's saved keys. A mere
+                    // intervening draft leaves _saved null (forget nulled it synchronously;
+                    // only a promotion sets it), so the forgotten credentials are still the
+                    // ones on disk and must be cleared even though a draft exists.
                     val curUrl = synchronized(connectLock) { currentTarget()?.url }
                     var ok = true
                     prevSaved?.url?.takeIf { it != curUrl }?.let { ok = store.clearSceneOrder(it) && ok }
