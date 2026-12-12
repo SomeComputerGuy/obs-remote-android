@@ -39,6 +39,15 @@ class ConnectionSettingsTest {
             assertFalse(s.contains("secret"))
         }
     }
+    @Test fun toStringStripsNumericUserinfoAndShowsValidatedHostPort() {
+        val shown = "ConnectionSettings(url=ws://host:4455, password=***, passwordUnreadable=false)"
+        for (u in listOf("ws://secret:1234@host", "ws://1234@host", "ws://user:pass@host:4455", "ws://host:4455")) {
+            val s = ConnectionSettings(u, "pw").toString()
+            assertEquals(shown, s); assertFalse(s.contains("secret")); assertFalse(s.contains("1234")); assertFalse(s.contains("user"))
+        }
+        val v6 = ConnectionSettings("ws://user:pass@[fd00::1]:4455", "pw").toString(); assertEquals("ConnectionSettings(url=ws://[fd00::1]:4455, password=***, passwordUnreadable=false)", v6); assertFalse(v6.contains("user"))
+        assertEquals("ConnectionSettings(url=wss://[fd00::1]:8443, password=***, passwordUnreadable=false)", ConnectionSettings("wss://[fd00::1]:8443", "pw").toString())
+    }
     @Test fun toStringStripsBackslashQueryFragmentAfterAuthority() {
         val shown = "ConnectionSettings(url=ws://obs.example.com:4455, password=***, passwordUnreadable=false)"
         val a = ConnectionSettings("ws://obs.example.com\\secretpath", "pw").toString()
