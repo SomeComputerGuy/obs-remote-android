@@ -82,13 +82,14 @@ class ObsClient(
             }
             return
         }
-        val ws = http.newWebSocket(request, Listener(gen, url, password))
-        var stale = false
-        synchronized(lock) { if (gen == generation) socket = ws else stale = true }
-        if (stale) {
-            ws.cancel()
-            return
+        var ws: WebSocket? = null
+        synchronized(lock) {
+            if (gen == generation) {
+                ws = http.newWebSocket(request, Listener(gen, url, password))
+                socket = ws
+            }
         }
+        if (ws == null) return
         scope.launch {
             delay(identifyTimeoutMs)
             var toCancel: WebSocket? = null
@@ -300,41 +301,55 @@ class ObsClient(
     }
 
     private inner class Listener(private val gen: Int, private val capturedUrl: String, private val capturedPassword: String) : WebSocketListener() {
+        override fun onOpen(webSocket: WebSocket, response: Response) {
+            synchronized(lock) { if (gen == generation && !terminalLatch) socket = webSocket }
+        }
+
         override fun onMessage(webSocket: WebSocket, text: String) {
+            val msg = try {
+                JSONObject(text)
+            } catch (e: Exception) {
+                return
+            }
+            val d = msg.optJSONObject("d") ?: return
+            var failMessage: String? = null
+            var completion: (() -> Unit)? = null
             synchronized(lock) {
                 if (gen != generation || terminalLatch) return
-                val msg = try {
-                    JSONObject(text)
-                } catch (e: Exception) {
-                    return
-                }
-                val d = msg.optJSONObject("d") ?: return
                 when (msg.optInt("op", -1)) {
-                    0 -> onHello(webSocket, d)
+                    0 -> failMessage = onHello(webSocket, d)
                     2 -> {
                         identified = true
                         _connection.value = ConnectionState.Connected
                         launchRefresh(gen, initial = true)
                     }
                     5 -> onEvent(d)
-                    7 -> onResponse(d)
+                    7 -> completion = onResponse(d)
                 }
             }
+            completion?.invoke()
+            failMessage?.let { failPending(it) }
         }
 
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-            synchronized(lock) {
-                if (gen != generation || terminalLatch) return
-                webSocket.close(code, reason)
-                handleClose(code, reason)
+            val handled = synchronized(lock) {
+                if (gen != generation || terminalLatch) false else {
+                    webSocket.close(code, reason)
+                    handleClose(code, reason)
+                    true
+                }
             }
+            if (handled) failPending("Connection closed")
         }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-            synchronized(lock) {
-                if (gen != generation || terminalLatch) return
-                handleClose(code, reason)
+            val handled = synchronized(lock) {
+                if (gen != generation || terminalLatch) false else {
+                    handleClose(code, reason)
+                    true
+                }
             }
+            if (handled) failPending("Connection closed")
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
@@ -350,7 +365,7 @@ class ObsClient(
             failPending("Connection failed")
         }
 
-        private fun onHello(ws: WebSocket, d: JSONObject) {
+        private fun onHello(ws: WebSocket, d: JSONObject): String? {
             val auth = d.optJSONObject("authentication")
             val identify = JSONObject().put("rpcVersion", 1).put("eventSubscriptions", 4)
             if (auth != null) {
@@ -359,8 +374,7 @@ class ObsClient(
                     _scenes.value = SceneState()
                     _connection.value = ConnectionState.Failed("Password required", true)
                     ws.close(1000, "Password required")
-                    failPending("Password required")
-                    return
+                    return "Password required"
                 }
                 identify.put(
                     "authentication",
@@ -371,9 +385,10 @@ class ObsClient(
                 terminalLatch = true
                 _scenes.value = SceneState()
                 _connection.value = ConnectionState.Failed("Can't connect to ${hostPortFor(capturedUrl)}: send failed", false)
-                failPending("Connection failed")
                 ws.cancel()
+                return "Connection failed"
             }
+            return null
         }
 
         private fun onEvent(d: JSONObject) {
@@ -400,16 +415,16 @@ class ObsClient(
             }
         }
 
-        private fun onResponse(d: JSONObject) {
-            val deferred = pending.remove(d.optString("requestId")) ?: return
+        private fun onResponse(d: JSONObject): (() -> Unit)? {
+            val deferred = pending.remove(d.optString("requestId")) ?: return null
             val status = d.optJSONObject("requestStatus")
             if (status == null || !status.optBoolean("result", false)) {
                 val code = status?.optInt("code", -1) ?: -1
                 val comment = status?.optString("comment", "")?.ifEmpty { null }
-                deferred.completeExceptionally(ObsRequestException(code, comment ?: "Request failed ($code)"))
-            } else {
-                deferred.complete(d.optJSONObject("responseData") ?: JSONObject())
+                return { deferred.completeExceptionally(ObsRequestException(code, comment ?: "Request failed ($code)")) }
             }
+            val data = d.optJSONObject("responseData") ?: JSONObject()
+            return { deferred.complete(data) }
         }
 
         private fun handleClose(code: Int, reason: String = "") {
@@ -424,7 +439,6 @@ class ObsClient(
                 1000 -> ConnectionState.Disconnected
                 else -> ConnectionState.Failed(closeMessage(code, reason), false)
             }
-            failPending("Connection closed")
         }
     }
 
