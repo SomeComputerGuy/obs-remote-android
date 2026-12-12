@@ -80,6 +80,7 @@ fun SetupScreen(viewModel: AppViewModel) {
     var addressError by rememberSaveable(setupVisit) { mutableStateOf<String?>(null) }
     var showForgetConfirm by rememberSaveable { mutableStateOf(false) }
     var showResetConfirm by rememberSaveable { mutableStateOf(false) }
+    var resetTargetUrl by rememberSaveable { mutableStateOf<String?>(null) }
     val passwordFocus = remember { FocusRequester() }
     var showScanner by rememberSaveable { mutableStateOf(false) }
     var cameraError by rememberSaveable(setupVisit) { mutableStateOf<String?>(null) }
@@ -200,7 +201,7 @@ fun SetupScreen(viewModel: AppViewModel) {
             modifier = Modifier.padding(top = 4.dp),
         )
         OutlinedButton(
-            onClick = { showResetConfirm = true },
+            onClick = { resetTargetUrl = (draft ?: saved)?.url; showResetConfirm = true },
             enabled = hasCustomOrder,
             modifier = Modifier.fillMaxWidth().padding(top = 12.dp).heightIn(min = 48.dp),
         ) { Text(stringResource(R.string.reset_scene_order)) }
@@ -230,7 +231,7 @@ fun SetupScreen(viewModel: AppViewModel) {
             text = { Text(stringResource(R.string.reset_scene_order_confirm_message)) },
             confirmButton = {
                 TextButton(onClick = {
-                    showResetConfirm = false; viewModel.resetSceneOrder()
+                    showResetConfirm = false; viewModel.resetSceneOrder(resetTargetUrl)
                 }) {
                     Text(stringResource(R.string.reset_scene_order))
                 }

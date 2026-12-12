@@ -22,6 +22,23 @@ internal fun decodeSceneOrder(stored: String?): List<String> {
     }
 }
 
-internal fun normalizeServerKey(url: String): String = ObsUrl.normalize(url) ?: url
+internal fun normalizeServerKey(url: String): String {
+    val normalized = ObsUrl.normalize(url) ?: return url
+    val schemeEnd = normalized.indexOf("://")
+    if (schemeEnd < 0) return normalized
+    val scheme = normalized.substring(0, schemeEnd)
+    val defaultPort = when (scheme) {
+        "ws" -> ":4455"
+        "wss" -> ":443"
+        else -> return normalized
+    }
+    val rest = normalized.substring(schemeEnd + 3)
+    val authorityEnd = rest.indexOfFirst { it == '/' || it == '?' }.let { if (it < 0) rest.length else it }
+    val authority = rest.substring(0, authorityEnd).removeSuffix(defaultPort)
+    val remainder = rest.substring(authorityEnd)
+    val path = if (remainder.startsWith("/")) remainder.substringBefore("?") else ""
+    val keptRemainder = if (path == "/") remainder.substring(1) else remainder
+    return scheme + "://" + authority + keptRemainder
+}
 
 internal fun sceneOrderKey(serverUrl: String): String = "scene_order:" + normalizeServerKey(serverUrl)
