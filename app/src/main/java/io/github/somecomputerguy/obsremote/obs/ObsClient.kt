@@ -665,6 +665,12 @@ class ObsClient(
                 _connection.value = ConnectionState.Failed("Server sent invalid authentication data", false)
                 return HelloAction(closeReason = "Invalid authentication data", failPendingMessage = "Invalid authentication data")
             }
+            if (auth == null && capturedPassword.isNotEmpty()) {
+                terminalLatch = true
+                clearScenesLocked()
+                _connection.value = ConnectionState.Failed("Server did not ask for a password", true)
+                return HelloAction(closeReason = "Password not requested", failPendingMessage = "Password not requested")
+            }
             val identify = JSONObject().put("rpcVersion", 1).put("eventSubscriptions", 6)
             if (auth != null) {
                 if (capturedPassword.isEmpty()) {
