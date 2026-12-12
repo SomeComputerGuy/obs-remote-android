@@ -4,6 +4,14 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
+val obsrVersion = (project.findProperty("obsr.version") as String?)?.trim()
+    ?.takeIf { it.isNotEmpty() } ?: "0.1.0"
+require(obsrVersion.matches(Regex("""\d+\.\d+\.\d+"""))) {
+    "obsr.version must be X.Y.Z (got '$obsrVersion')"
+}
+val (vMajor, vMinor, vPatch) = obsrVersion.split(".").map { it.toInt() }
+val obsrVersionCode = vMajor * 10000 + vMinor * 100 + vPatch
+
 android {
     namespace = "io.github.somecomputerguy.obsremote"
     compileSdk = 36
@@ -12,20 +20,16 @@ android {
         applicationId = "io.github.somecomputerguy.obsremote"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = obsrVersionCode
+        versionName = obsrVersion
     }
 
     signingConfigs {
         create("release") {
-            val storeFilePath = System.getenv("OBSR_KEYSTORE")
-                ?: project.findProperty("obsr.keystore") as String?
-            val storePass = System.getenv("OBSR_KEYSTORE_PASSWORD")
-                ?: project.findProperty("obsr.keystore.password") as String?
-            val keyAliasName = System.getenv("OBSR_KEY_ALIAS")
-                ?: project.findProperty("obsr.key.alias") as String?
-            val keyPass = System.getenv("OBSR_KEY_PASSWORD")
-                ?: project.findProperty("obsr.key.password") as String?
+            val storeFilePath = System.getenv("OBSR_KEYSTORE")?.takeIf { it.isNotEmpty() }
+            val storePass = System.getenv("OBSR_KEYSTORE_PASSWORD")?.takeIf { it.isNotEmpty() }
+            val keyAliasName = System.getenv("OBSR_KEY_ALIAS")?.takeIf { it.isNotEmpty() }
+            val keyPass = System.getenv("OBSR_KEY_PASSWORD")?.takeIf { it.isNotEmpty() }
             if (storeFilePath != null && storePass != null && keyAliasName != null && keyPass != null) {
                 storeFile = file(storeFilePath)
                 storePassword = storePass
@@ -84,7 +88,6 @@ dependencies {
     implementation(libs.androidx.compose.material.icons.core)
 
     testImplementation(libs.junit)
-    testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.okhttp.mockwebserver)
     testImplementation(libs.json)
 }

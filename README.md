@@ -23,7 +23,8 @@ in Settings.
 
 ## Testing
 
-Not yet tested on a device.
+JVM unit tests run in CI: URL normalization, auth, and the websocket client
+against a fake OBS server. Not yet tested on a device.
 
 ## License
 
