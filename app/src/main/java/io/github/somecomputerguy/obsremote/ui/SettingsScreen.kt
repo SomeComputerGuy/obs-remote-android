@@ -11,8 +11,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -21,14 +19,17 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -52,7 +53,10 @@ import io.github.somecomputerguy.obsremote.R
 import io.github.somecomputerguy.obsremote.data.ObsUrl
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalFoundationApi::class)
+internal fun settingsSaveDirty(address: String, password: String, baseUrl: String?, basePassword: String?, passwordUnreadable: Boolean): Boolean =
+    passwordUnreadable || settingsDirty(address, password, baseUrl, basePassword)
+
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(viewModel: AppViewModel) {
     val saved by viewModel.savedSettings.collectAsStateWithLifecycle()
@@ -70,13 +74,13 @@ fun SettingsScreen(viewModel: AppViewModel) {
     var showResetServerConfirm by rememberSaveable { mutableStateOf(false) }
     var showResetOrderConfirm by rememberSaveable { mutableStateOf(false) }
     var resetTargetUrl by rememberSaveable { mutableStateOf<String?>(null) }
-    val scan = remember { QrScanUiState() }
+    val scan = rememberSaveable(saver = qrScanUiStateSaver) { QrScanUiState() }
     val passwordFocus = remember { FocusRequester() }
     val addressBringIntoView = remember { BringIntoViewRequester() }
     val scope = rememberCoroutineScope()
     val invalidAddress = stringResource(R.string.invalid_address)
     val base = draft ?: saved
-    val dirty = settingsDirty(address, password, base?.url, base?.let { seedPassword(conn, it.password) })
+    val dirty = settingsSaveDirty(address, password, base?.url, base?.let { seedPassword(conn, it.password) }, base?.passwordUnreadable == true)
     val onSave: () -> Unit = {
         val normalized = ObsUrl.normalize(viewModel.settingsAddress.value)
         if (normalized == null) {
@@ -89,16 +93,20 @@ fun SettingsScreen(viewModel: AppViewModel) {
         viewModel.setSettingsAddress(s.url); viewModel.setSettingsPassword(s.password); addressError = null
     }
     if (scan.showScanner) return
+    Scaffold(topBar = {
+        TopAppBar(
+            title = { Text(stringResource(R.string.settings)) },
+            navigationIcon = {
+                IconButton(onClick = { viewModel.closeSettings() }) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
+                }
+            },
+        )
+    }) { padding ->
     Column(
-        Modifier.fillMaxSize().systemBarsPadding().imePadding()
+        Modifier.fillMaxSize().padding(padding).imePadding()
             .verticalScroll(rememberScrollState()).padding(24.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = { viewModel.closeSettings() }) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
-            }
-            Text(stringResource(R.string.settings), style = MaterialTheme.typography.headlineSmall)
-        }
         OutlinedTextField(
             value = address,
             onValueChange = { viewModel.setSettingsAddress(it); addressError = null },
@@ -107,21 +115,21 @@ fun SettingsScreen(viewModel: AppViewModel) {
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
             keyboardActions = KeyboardActions(onNext = { passwordFocus.requestFocus() }),
             trailingIcon = {
-                IconButton(onClick = scan.onScanRequested, modifier = Modifier.size(40.dp)) {
+                IconButton(onClick = scan.onScanRequested) {
                     Icon(painterResource(R.drawable.ic_qr_code_scanner), contentDescription = stringResource(R.string.scan_qr_code))
                 }
             },
             singleLine = true,
             isError = addressError != null,
             supportingText = { addressError?.let { Text(it) } },
-            modifier = Modifier.fillMaxWidth().padding(top = 16.dp).bringIntoViewRequester(addressBringIntoView),
+            modifier = Modifier.fillMaxWidth().bringIntoViewRequester(addressBringIntoView),
         )
         OutlinedTextField(
             value = password,
             onValueChange = { viewModel.setSettingsPassword(it) },
             label = { Text(stringResource(R.string.password)) },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
-            keyboardActions = KeyboardActions(onDone = { onSave() }),
+            keyboardActions = KeyboardActions(onDone = { if (dirty) onSave() }),
             visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
             trailingIcon = {
                 TextButton(onClick = { showPassword = !showPassword }, Modifier.heightIn(min = 48.dp)) {
@@ -162,6 +170,7 @@ fun SettingsScreen(viewModel: AppViewModel) {
             onClick = { showResetServerConfirm = true },
             modifier = Modifier.fillMaxWidth().padding(top = 8.dp).heightIn(min = 48.dp),
         ) { Text(stringResource(R.string.reset_server_info), color = MaterialTheme.colorScheme.error) }
+    }
     }
     if (showResetServerConfirm) {
         AlertDialog(

@@ -29,10 +29,10 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -41,6 +41,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -71,6 +72,17 @@ internal class QrScanUiState {
     var permanentlyDenied by mutableStateOf(false)
     var onScanRequested: () -> Unit = {}
 }
+
+internal val qrScanUiStateSaver = listSaver<QrScanUiState, Any?>(
+    save = { listOf(it.showScanner, it.cameraError, it.permanentlyDenied) },
+    restore = {
+        QrScanUiState().apply {
+            showScanner = it[0] as Boolean
+            cameraError = it[1] as String?
+            permanentlyDenied = it[2] as Boolean
+        }
+    },
+)
 
 @Composable
 internal fun QrScanHost(state: QrScanUiState, onResult: (ConnectionSettings) -> Unit) {
@@ -130,7 +142,7 @@ fun SetupScreen(viewModel: AppViewModel) {
     val setupVisit by viewModel.setupVisit.collectAsStateWithLifecycle()
     var showPassword by rememberSaveable { mutableStateOf(false) }
     var addressError by rememberSaveable(setupVisit) { mutableStateOf<String?>(null) }
-    val scan = remember { QrScanUiState() }
+    val scan = rememberSaveable(saver = qrScanUiStateSaver) { QrScanUiState() }
     val passwordFocus = remember { FocusRequester() }
     val addressBringIntoView = remember { BringIntoViewRequester() }
     val scope = rememberCoroutineScope()
@@ -156,7 +168,7 @@ fun SetupScreen(viewModel: AppViewModel) {
             stringResource(R.string.setup_help), style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp, bottom = 24.dp),
         )
-        OutlinedButton(onClick = scan.onScanRequested, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)) {
+        FilledTonalButton(onClick = scan.onScanRequested, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)) {
             Icon(painterResource(R.drawable.ic_qr_code_scanner), contentDescription = null, Modifier.size(ButtonDefaults.IconSize))
             Spacer(Modifier.size(ButtonDefaults.IconSpacing))
             Text(stringResource(R.string.scan_qr_code))
