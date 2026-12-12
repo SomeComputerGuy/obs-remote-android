@@ -103,7 +103,7 @@ class ObsClient(
             clearScenesLocked()
             _connection.value = ConnectionState.Connecting
         }
-        try { old?.cancel() } catch (e: Exception) { } finally {
+        try { old?.cancel() } catch (t: Throwable) { } finally {
             toFail.forEach { it.completeExceptionally(ObsRequestException(-1, "Connection closed")) }
         }
         if (hasUserInfo(url)) {
@@ -135,8 +135,8 @@ class ObsClient(
         }
         val ws = try {
             http.newWebSocket(request, Listener(gen, url, password))
-        } catch (e: Exception) {
-            val detail = redacted(e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName, url)
+        } catch (t: Throwable) {
+            val detail = redacted(t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName, url)
             val failText = "Can't connect to ${hostPortFor(url)}: $detail"
             synchronized(lock) {
                 if (gen == generation && !terminalLatch) {
@@ -305,11 +305,24 @@ class ObsClient(
             return
         }
         scope.launch(readerDispatcher) {
-            try { task() } finally {
+            try { task() } catch (e: CancellationException) { throw e } catch (t: Throwable) { failReader(gen) } finally {
                 readerBacklogFrames.decrementAndGet()
                 readerBacklogChars.addAndGet(-chars)
             }
         }
+    }
+
+    private fun failReader(gen: Int) {
+        var toCancel: WebSocket? = null
+        synchronized(lock) {
+            if (gen != generation || terminalLatch) return
+            terminalLatch = true; identified = false
+            toCancel = socket; socket = null
+            clearScenesLocked()
+            _connection.value = ConnectionState.Failed("Connection failed", false)
+        }
+        failPending("Connection failed", gen)
+        try { toCancel?.cancel() } catch (t: Throwable) { }
     }
 
     private fun failPending(message: String, onlyGen: Int? = null) {
@@ -489,7 +502,23 @@ class ObsClient(
 
     private fun redacted(text: String, url: String): String {
         val hp = hostPortFor(url)
-        return clean(text.replace(url, hp).replace(URL_LIKE) { hp })
+        val replaced = if (url.isEmpty()) text else text.replace(url, hp)
+        // Replace each whitespace-delimited token containing :// by scanning for the
+        // separator (linear); a \S+://\S+ regex backtracks quadratically on a long
+        // token with no separator, which a hostile server comment can supply.
+        val sb = StringBuilder(replaced.length)
+        var pos = 0
+        while (true) {
+            val sep = replaced.indexOf("://", pos)
+            if (sep < 0) { sb.append(replaced, pos, replaced.length); break }
+            var start = sep
+            while (start > pos && !replaced[start - 1].isWhitespace()) start--
+            var end = sep + 3
+            while (end < replaced.length && !replaced[end].isWhitespace()) end++
+            if (start == sep || end == sep + 3) { sb.append(replaced, pos, sep + 3); pos = sep + 3; continue }
+            sb.append(replaced, pos, start); sb.append(hp); pos = end
+        }
+        return clean(sb.toString())
     }
 
     private fun malformedFrame(gen: Int, failNow: Boolean = false): WebSocket? {
@@ -876,7 +905,7 @@ class ObsClient(
         internal const val MAX_AUTH_CHARS = 1024
         internal const val MAX_QUEUED_FRAMES = 32
         internal const val MAX_QUEUED_CHARS = 16_000_000L
-        private val WS_RUN = Regex("\\s+"); private val CTRL_FMT = Regex("[\\p{Cc}\\p{Cf}]"); private val URL_LIKE = Regex("""\S+://\S+""")
+        private val WS_RUN = Regex("\\s+"); private val CTRL_FMT = Regex("[\\p{Cc}\\p{Cf}]")
 
         private fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
             .pingInterval(10, TimeUnit.SECONDS)

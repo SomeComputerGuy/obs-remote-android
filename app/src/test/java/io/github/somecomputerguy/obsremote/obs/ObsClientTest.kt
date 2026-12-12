@@ -1586,6 +1586,37 @@ class ObsClientTest {
         val failed = awaitFailed(client); assertTrue(failed.authFailed); assertTrue(failed.message.startsWith("OBS ended this session"))
     }
 
+    @Test fun connectNewWebSocketErrorPublishesFailed() = runBlocking {
+        val http = object : OkHttpClient() { override fun newWebSocket(r: Request, l: WebSocketListener): WebSocket { throw AssertionError("boom") } }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default); scopes += scope; val client = ObsClient(scope, http).also { clients += it }
+        client.connect("ws://127.0.0.1:4455/", "pw")
+        val failed = awaitFailed(client)
+        assertTrue(failed.message.startsWith("Can't connect to 127.0.0.1:4455:")); assertTrue(failed.message.contains("boom")); assertFalse(failed.authFailed)
+    }
+
+    @Test fun longServerCommentWithoutSeparatorDoesNotWedgeReader() = runBlocking {
+        val fake = FakeObs(failSetCode = 600, setFailComment = "a".repeat(1_000_000))
+        val client = newClient()
+        client.connect(startServer(fake), "testpassword"); awaitConnected(client)
+        try { withTimeout(15_000) { client.setProgramScene("Scene A") }; fail("expected ObsRequestException") }
+        catch (e: ObsRequestException) { assertEquals(200, e.message!!.length) }
+        fake.setFailComment = " ".repeat(100_000) + "ws://user:secret@host:4455/x boom"
+        try { client.setProgramScene("Scene A"); fail("expected ObsRequestException") }
+        catch (e: ObsRequestException) { assertTrue(e.message!!.contains("boom")); assertFalse(e.message!!.contains("secret")) }
+        assertEquals(ConnectionState.Connected, client.connection.value)
+    }
+
+    @Test fun readerErrorFailsConnectionInsteadOfDroppingFrame() = runBlocking {
+        val fake = FakeObs(); var listener: WebSocketListener? = null; var sock: WebSocket? = null
+        val http = object : OkHttpClient() { override fun newWebSocket(r: Request, l: WebSocketListener): WebSocket { listener = l; return super.newWebSocket(r, l).also { sock = it } } }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default); scopes += scope; val client = ObsClient(scope, http).also { clients += it }
+        client.connect(startServer(fake), "testpassword"); awaitConnected(client); awaitScenes(client) { it.scenes.isNotEmpty() }
+        val evil = object : Throwable() { override val message: String? get() = throw AssertionError("evil") }
+        listener!!.onFailure(sock!!, evil, null)
+        val failed = awaitFailed(client)
+        assertFalse(failed.authFailed); assertEquals("Connection failed", failed.message)
+    }
+
     @Test fun disconnectClosesGracefullyWithoutImmediateCancel() = runBlocking {
         val fake = FakeObs(); var gated: GatedWs? = null
         val http = object : OkHttpClient() {
