@@ -167,6 +167,29 @@ class SettingsStoreTest {
         prefs.commits += listOf(false, true); assertFalse(store.clear()); assertEquals(old, store.load())
         prefs.commits += listOf(false, false, false, false); assertFalse(store.clear()); assertEquals(old, store.load())
     }
+    @Test fun clearWithExtraDraftUrlRemovesSavedAndDraftOrdersKeepsOthers() {
+        val prefs = FakePrefs(); val cipher = FakeCipher(); val store = store(prefs, cipher)
+        assertTrue(store.save(ConnectionSettings("ws://h:4455", "pw")))
+        assertTrue(store.saveSceneOrder("ws://h:4455", listOf("B", "A")))
+        assertTrue(store.saveSceneOrder("ws://draft:4455", listOf("D2", "D1")))
+        assertTrue(store.saveSceneOrder("ws://other:4455", listOf("X", "Y")))
+        assertTrue(store.saveHoldMode(false))
+        assertTrue(store.clear("ws://draft:4455"))
+        assertNull(store.load()); assertEquals(listOf("obsr_password", "obsr_password_2"), cipher.deleted)
+        assertFalse(store.hasSceneOrder("ws://h:4455")); assertFalse(store.hasSceneOrder("ws://draft:4455"))
+        assertEquals(listOf("X", "Y"), store.sceneOrder("ws://other:4455")); assertFalse(store.loadHoldMode())
+        assertTrue(store.save(ConnectionSettings("ws://h:4455", "pw"))); assertTrue(store.saveSceneOrder("ws://h:4455", listOf("A")))
+        assertTrue(store.clear("h:4455")); assertNull(store.load()); assertFalse(store.hasSceneOrder("ws://h:4455"))
+    }
+    @Test fun failedClearWithExtraDraftUrlRollsBackCredentialsAndBothOrders() {
+        val prefs = FakePrefs(); val store = store(prefs)
+        val old = ConnectionSettings("ws://h:4455", "pw"); assertTrue(store.save(old))
+        assertTrue(store.saveSceneOrder("ws://h:4455", listOf("B", "A"))); assertTrue(store.saveSceneOrder("ws://draft:4455", listOf("D")))
+        prefs.commits += listOf(false, true); assertFalse(store.clear("ws://draft:4455"))
+        assertEquals(old, store.load()); assertEquals(listOf("B", "A"), store.sceneOrder("ws://h:4455")); assertEquals(listOf("D"), store.sceneOrder("ws://draft:4455"))
+        prefs.commits += listOf(false, false, false, false); assertFalse(store.clear("ws://draft:4455"))
+        assertEquals(old, store.load()); assertEquals(listOf("B", "A"), store.sceneOrder("ws://h:4455")); assertEquals(listOf("D"), store.sceneOrder("ws://draft:4455"))
+    }
     @Test fun emptyPasswordSaveDeletesStoredKeyAndDeleteFailureRollsBack() {
         val prefs = FakePrefs(); val cipher = FakeCipher(); val store = store(prefs, cipher)
         assertTrue(store.save(ConnectionSettings("ws://h:4455", "pw"))); assertTrue(store.save(ConnectionSettings("ws://h:4455", "")))
