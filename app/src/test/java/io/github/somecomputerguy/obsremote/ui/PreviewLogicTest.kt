@@ -170,6 +170,14 @@ class PreviewLogicTest {
         assertTrue(shouldClearPendingSaveOnDisconnected(pendingGen = 0, staleClearGen = 0))
     }
 
+    @Test fun pendingSaveReassertOnlyWhileConnecting() {
+        assertTrue(shouldReassertPendingSave(ConnectionState.Connecting))
+        assertTrue(!shouldReassertPendingSave(ConnectionState.Disconnected))
+        assertTrue(!shouldReassertPendingSave(ConnectionState.Connected))
+        assertTrue(!shouldReassertPendingSave(ConnectionState.Failed("Can't connect: refused", authFailed = false)))
+        assertTrue(!shouldReassertPendingSave(ConnectionState.Failed("Wrong password", authFailed = true)))
+    }
+
     @Test fun authFailureRoutesToSetupOnlyFromMainWithoutSaved() {
         assertTrue(shouldRouteAuthFailureToSetup(UiScreen.Main, savedExists = false))
         assertTrue(!shouldRouteAuthFailureToSetup(UiScreen.Main, savedExists = true))

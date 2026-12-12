@@ -32,8 +32,7 @@ class ConnectionService : Service() {
         super.onCreate()
         manager = ConnectionManager.get(applicationContext)
         createChannel()
-        val snap = sessionSnapshot()
-        startForegroundWith(buildNotification(snap)); lastText = snap.text; lastFingerprint = snap.fingerprint; lastToken = snap.token
+        postForegroundNow()
         scope.launch {
             manager.shouldBeConnected.collect { connected ->
                 if (!connected && !manager.shouldBeConnected.value) {
@@ -88,8 +87,7 @@ class ConnectionService : Service() {
         synchronized(sessionLock) { disconnectToken++ }
         val wantConnected = manager.shouldBeConnected.value
         stopped = !wantConnected
-        val snap = sessionSnapshot()
-        startForegroundWith(buildNotification(snap)); lastText = snap.text; lastFingerprint = snap.fingerprint; lastToken = snap.token
+        postForegroundNow()
         if (!wantConnected) { stopForegroundCompat(); stopSelf(startId) }
         return START_NOT_STICKY
     }
@@ -103,6 +101,13 @@ class ConnectionService : Service() {
     private fun sessionFingerprint(): String = sessionFingerprintFor(manager.currentTarget()?.url)
     private fun sessionSnapshot(): SessionSnapshot = synchronized(sessionLock) {
         SessionSnapshot(disconnectToken, sessionFingerprint(), currentText())
+    }
+    private fun postForegroundNow() {
+        try {
+            val snap = sessionSnapshot()
+            startForegroundWith(buildNotification(snap))
+            lastText = snap.text; lastFingerprint = snap.fingerprint; lastToken = snap.token
+        } catch (e: Exception) { Log.w(TAG, "foreground notification failed", e) }
     }
     private fun startForegroundWith(notification: Notification) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE)

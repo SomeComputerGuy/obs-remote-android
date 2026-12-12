@@ -1,6 +1,7 @@
 package io.github.somecomputerguy.obsremote
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -73,9 +74,10 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 val context = LocalContext.current
+                val notificationPrefs = remember(context) { context.getSharedPreferences("main_activity", Context.MODE_PRIVATE) }
                 var notificationAskedThisEpisode by rememberSaveable { mutableStateOf(false) }
                 var startedTick by rememberSaveable { mutableStateOf(0) }
-                var notificationEverAsked by rememberSaveable { mutableStateOf(false) }
+                var notificationEverAsked by remember { mutableStateOf(notificationPrefs.getBoolean("notification_ever_asked", false)) }
                 var rationaleBefore by rememberSaveable { mutableStateOf(false) }
                 var firstAskPending by rememberSaveable { mutableStateOf(false) }
                 var notificationRequestPending by rememberSaveable { mutableStateOf(false) }
@@ -96,7 +98,10 @@ class MainActivity : ComponentActivity() {
                         firstAskPending = !notificationEverAsked
                         notificationAskedThisEpisode = true
                         notificationRequestPending = true
-                        if (runCatching { notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }.isSuccess) notificationEverAsked = true
+                        if (runCatching { notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }.isSuccess) {
+                            notificationEverAsked = true
+                            notificationPrefs.edit().putBoolean("notification_ever_asked", true).apply()
+                        }
                         else { notificationAskedThisEpisode = false; notificationRequestPending = false; viewModel.reportNotificationDenied() }
                     }
                 }

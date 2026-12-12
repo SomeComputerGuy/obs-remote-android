@@ -1055,6 +1055,35 @@ class ObsClientTest {
         } finally { sendGate.countDown() }
     }
 
+@Test fun expiredSendAfterGateWaitIsNotSent() = runBlocking {
+        val fake = FakeObs(); val sendGate = CountDownLatch(1); val sendEntered = CountDownLatch(1)
+        val http = object : OkHttpClient() {
+            override fun newWebSocket(request: Request, listener: WebSocketListener): WebSocket {
+                lateinit var w: GatedWs
+                val forward = object : WebSocketListener() {
+                    override fun onOpen(ws: WebSocket, r: Response) = listener.onOpen(w, r)
+                    override fun onMessage(ws: WebSocket, t: String) = listener.onMessage(w, t)
+                    override fun onClosing(ws: WebSocket, c: Int, r: String) = listener.onClosing(w, c, r)
+                    override fun onClosed(ws: WebSocket, c: Int, r: String) = listener.onClosed(w, c, r); override fun onFailure(ws: WebSocket, t: Throwable, r: Response?) = listener.onFailure(w, t, r)
+                }
+                w = GatedWs(super.newWebSocket(request, forward), null, CountDownLatch(0), sendGate, sendEntered); return w
+            }
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default); scopes += scope; val client = ObsClient(scope, http, requestTimeoutMs = 1_000).also { clients += it }
+        try {
+            client.connect(startServer(fake), "testpassword"); awaitConnected(client); awaitScenes(client) { it.scenes.isNotEmpty() }
+            val first = async(Dispatchers.Default) { runCatching { client.setProgramScene("Scene A") } }
+            assertTrue(sendEntered.await(5, TimeUnit.SECONDS))
+            val second = async(Dispatchers.Default) { runCatching { client.setProgramScene("Scene B") } }
+            kotlinx.coroutines.delay(1_800) // second's 1s budget expires while it waits on sendGate
+            sendGate.countDown()
+            assertTrue(withTimeout(5_000) { first.await() }.isFailure)
+            val r2 = withTimeout(5_000) { second.await() }
+            assertTrue(r2.isFailure); assertEquals("Timed out", r2.exceptionOrNull()?.message)
+            assertEquals("Scene A", fake.lastSetScene)
+        } finally { sendGate.countDown() }
+    }
+
     @Test
     fun slowOpenStillIdentifiesWithinBudgetAfterOpen() = runBlocking {
         val fake = FakeObs()

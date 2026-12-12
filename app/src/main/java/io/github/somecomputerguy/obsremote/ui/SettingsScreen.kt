@@ -118,9 +118,9 @@ fun SettingsScreen(viewModel: AppViewModel) {
     val phoneNetwork by networkObserver.state.collectAsStateWithLifecycle()
     var showPassword by rememberSaveable(settingsVisit) { mutableStateOf(false) }
     var addressError by rememberSaveable(settingsVisit) { mutableStateOf<String?>(null) }
-    var showResetServerConfirm by rememberSaveable { mutableStateOf(false) }
-    var showResetOrderConfirm by rememberSaveable { mutableStateOf(false) }
-    var resetTargetUrl by rememberSaveable { mutableStateOf<String?>(null) }
+    var showResetServerConfirm by rememberSaveable(settingsVisit) { mutableStateOf(false) }
+    var showResetOrderConfirm by rememberSaveable(settingsVisit) { mutableStateOf(false) }
+    var resetTargetUrl by rememberSaveable(settingsVisit) { mutableStateOf<String?>(null) }
     var holdDelayText by rememberSaveable(settingsVisit) { mutableStateOf(holdDelayMs.toString()) }
     LaunchedEffect(holdDelayMs) {
         val parsed = parseHoldDelayMs(holdDelayText)

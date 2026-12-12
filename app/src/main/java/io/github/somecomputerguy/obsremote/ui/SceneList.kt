@@ -109,10 +109,15 @@ fun SceneList(
     val heights = remember { mutableStateMapOf<String, Int>() }
     var draggingName by remember { mutableStateOf<String?>(null) }
     var draggingDy by remember { mutableFloatStateOf(0f) }
+    // Working order updated synchronously on each drag event: scenesState only refreshes on
+    // recomposition, so a fast drag crossing two thresholds rebuilds from the same stale
+    // snapshot and loses a step unless steps accumulate here first.
+    var dragOrder by remember { mutableStateOf<List<String>?>(null) }
     LaunchedEffect(scenes) {
         if (draggingName != null && draggingName !in scenes) {
             draggingName = null
             draggingDy = 0f
+            dragOrder = null
         }
     }
     val listState = rememberLazyListState()
@@ -380,21 +385,25 @@ fun SceneList(
                                     onDragStart = {
                                         draggingName = name
                                         draggingDy = 0f
+                                        dragOrder = scenesState
                                     },
                                     onDragEnd = {
                                         draggingName = null
                                         draggingDy = 0f
+                                        dragOrder = null
                                     },
                                     onDragCancel = {
                                         draggingName = null
                                         draggingDy = 0f
+                                        dragOrder = null
                                     },
                                     onDrag = { change, dragAmount ->
                                         change.consume()
-                                        val current = scenesState
+                                        val current = dragOrder?.takeIf { name in it } ?: scenesState
                                         if (current.indexOf(name) < 0) {
                                             draggingName = null
                                             draggingDy = 0f
+                                            dragOrder = null
                                         } else {
                                             val rowHeight = heights[name]?.toFloat() ?: 0f
                                             var working = current
@@ -405,6 +414,7 @@ fun SceneList(
                                                     val currentIndex = working.indexOf(name)
                                                     if (currentIndex < 0 || currentIndex >= working.lastIndex) break
                                                     working = moveScene(working, currentIndex, currentIndex + 1)
+                                                    dragOrder = working
                                                     latestOnOrderChanged(working)
                                                     accumulated -= rowHeight
                                                 }
@@ -412,10 +422,12 @@ fun SceneList(
                                                     val currentIndex = working.indexOf(name)
                                                     if (currentIndex <= 0) break
                                                     working = moveScene(working, currentIndex, currentIndex - 1)
+                                                    dragOrder = working
                                                     latestOnOrderChanged(working)
                                                     accumulated += rowHeight
                                                 }
                                             }
+                                            dragOrder = working
                                             draggingDy = clampDragRemainder(accumulated, rowHeight)
                                         }
                                     },
