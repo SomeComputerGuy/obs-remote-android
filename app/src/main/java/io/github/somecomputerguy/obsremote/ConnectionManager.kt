@@ -32,11 +32,14 @@ class ConnectionManager private constructor(context: Context) {
     private val appContext: Context = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val store = SettingsStore(appContext)
+    private val storeDispatcher = Dispatchers.IO.limitedParallelism(1)
     private val client = ObsClient(scope)
     val connection: StateFlow<ConnectionState> = client.connection
     val scenes = client.scenes
-    private val _saved = MutableStateFlow(store.load())
+    private val _saved = MutableStateFlow<ConnectionSettings?>(null)
     val savedSettings: StateFlow<ConnectionSettings?> = _saved.asStateFlow()
+    private val _settingsLoaded = MutableStateFlow(false)
+    val settingsLoaded: StateFlow<Boolean> = _settingsLoaded.asStateFlow()
     private val _draft = MutableStateFlow<ConnectionSettings?>(null)
     val draft: StateFlow<ConnectionSettings?> = _draft.asStateFlow()
     private val _scenesLoaded = MutableStateFlow(false)
@@ -45,23 +48,30 @@ class ConnectionManager private constructor(context: Context) {
     val shouldBeConnected: StateFlow<Boolean> = _shouldBeConnected.asStateFlow()
     private val _events = Channel<String>(Channel.BUFFERED)
     val events: Flow<String> = _events.receiveAsFlow()
+    private val connectLock = Any()
+    private var connectGeneration = 0
+    private var draftGeneration = -1
     private var retryJob: Job? = null
     private var retryAttempt = 0
-    private val connectLock = Any(); private var connectGeneration = 0
-    private var storeJob: Job? = null
     private var serviceSent = false
+    private var forgottenBeforeLoad = false
     init {
+        scope.launch(storeDispatcher) {
+            val loaded = try { store.load() } catch (e: Exception) { null }
+            synchronized(connectLock) { if (!forgottenBeforeLoad && _saved.value == null) _saved.value = loaded; _settingsLoaded.value = true }
+        }
         scope.launch {
             client.connection.collect { conn ->
                 when (conn) {
                     is ConnectionState.Connected -> {
-                        retryAttempt = 0; retryJob?.cancel(); retryJob = null
+                        synchronized(connectLock) { retryAttempt = 0; retryJob?.cancel(); retryJob = null }
                         promoteDraftIfLoaded()
                     }
                     is ConnectionState.Failed -> {
                         _scenesLoaded.value = false
                         if (conn.authFailed) {
-                            _shouldBeConnected.value = false; retryJob?.cancel(); retryJob = null; stopService()
+                            synchronized(connectLock) { _shouldBeConnected.value = false; retryJob?.cancel(); retryJob = null }
+                            stopService()
                         } else scheduleRetry()
                     }
                     is ConnectionState.Disconnected -> { _scenesLoaded.value = false; scheduleRetry() }
@@ -79,13 +89,27 @@ class ConnectionManager private constructor(context: Context) {
             }
         }
     }
+    private fun emitEvent(resId: Int) { scope.launch { _events.send(appContext.getString(resId)) } }
     private fun promoteDraftIfLoaded() {
-        val settings = _draft.value ?: return
         if (client.connection.value !is ConnectionState.Connected) return
         val s = client.scenes.value
         if (s.scenes.isEmpty() && s.programScene == null) return
-        _draft.value = null; _saved.value = settings
-        storeIo { if (!store.save(settings)) _events.trySend(appContext.getString(R.string.settings_save_failed)) }
+        val (settings, previous) = synchronized(connectLock) {
+            if (draftGeneration != connectGeneration) return
+            val d = _draft.value ?: return
+            _draft.value = null; val prev = _saved.value; _saved.value = d
+            d to prev
+        }
+        storeIo {
+            if (!store.save(settings)) {
+                synchronized(connectLock) {
+                    if (_saved.value == settings && _draft.value == null) {
+                        _saved.value = previous; _draft.value = settings
+                    }
+                }
+                emitEvent(R.string.settings_save_failed)
+            }
+        }
     }
     private fun connectClient(target: ConnectionSettings) {
         _scenesLoaded.value = false
@@ -95,36 +119,48 @@ class ConnectionManager private constructor(context: Context) {
     fun currentHost(): String = currentTarget()?.url?.let(::hostOfUrl) ?: ""
     fun connectFromSetup(url: String, password: String) {
         _scenesLoaded.value = false
-        _draft.value = ConnectionSettings(url, password)
+        synchronized(connectLock) { _draft.value = ConnectionSettings(url, password) }
         beginConnect(url, password)
     }
     fun ensureConnected() {
-        val target = currentTarget() ?: return
-        if (target.passwordUnreadable) return
-        _shouldBeConnected.value = true; startService()
+        val (target, gen) = synchronized(connectLock) {
+            val t = currentTarget() ?: return
+            if (t.passwordUnreadable) return
+            if (client.connection.value.let { it is ConnectionState.Failed && it.authFailed }) return
+            connectGeneration++
+            if (_draft.value == t) draftGeneration = connectGeneration
+            retryAttempt = 0; retryJob?.cancel(); retryJob = null
+            _shouldBeConnected.value = true
+            t to connectGeneration
+        }
+        startService()
         val conn = client.connection.value
         if (conn !is ConnectionState.Connected && conn !is ConnectionState.Connecting &&
-            !(conn is ConnectionState.Failed && conn.authFailed)) connectClient(target)
+            synchronized(connectLock) { gen == connectGeneration }) connectClient(target)
     }
     fun cancelDraft() {
-        val forceSaved = _draft.value != null && _draft.value != _saved.value
-        synchronized(connectLock) {
+        val (target, gen, forceSaved) = synchronized(connectLock) {
+            val force = _draft.value != null && _draft.value != _saved.value
             connectGeneration++
             _draft.value = null
             retryAttempt = 0; retryJob?.cancel(); retryJob = null
-            val target = _saved.value
-            if (target == null || target.passwordUnreadable) {
-                _shouldBeConnected.value = false
-                client.disconnect(); stopService()
-                return
-            }
-            _shouldBeConnected.value = true; startService()
+            val t = _saved.value
             val conn = client.connection.value
-            if (forceSaved || ((conn !is ConnectionState.Connected && conn !is ConnectionState.Connecting) &&
-                !(conn is ConnectionState.Failed && conn.authFailed))) {
-                connectClient(target)
+            val authFailed = conn is ConnectionState.Failed && conn.authFailed
+            if (t == null || t.passwordUnreadable || (!force && authFailed)) {
+                _shouldBeConnected.value = false
+                Triple<ConnectionSettings?, Int, Boolean>(null, connectGeneration, force)
+            } else {
+                _shouldBeConnected.value = true
+                Triple(t, connectGeneration, force)
             }
         }
+        if (target == null) { client.disconnect(); stopService(); return }
+        startService()
+        val conn = client.connection.value
+        if ((forceSaved || ((conn !is ConnectionState.Connected && conn !is ConnectionState.Connecting) &&
+            !(conn is ConnectionState.Failed && conn.authFailed))) &&
+            synchronized(connectLock) { gen == connectGeneration }) connectClient(target)
     }
     fun manualRetry() {
         val target = currentTarget() ?: return
@@ -133,53 +169,64 @@ class ConnectionManager private constructor(context: Context) {
     }
     fun disconnectByUser() {
         _scenesLoaded.value = false
-        _shouldBeConnected.value = false; retryJob?.cancel(); retryJob = null
+        synchronized(connectLock) { connectGeneration++; _shouldBeConnected.value = false; retryAttempt = 0; retryJob?.cancel(); retryJob = null }
         client.disconnect(); stopService()
     }
     fun forget() {
         _scenesLoaded.value = false
-        _draft.value = null; _saved.value = null; _shouldBeConnected.value = false
-        retryAttempt = 0; retryJob?.cancel(); retryJob = null
-        storeIo { if (!store.clear()) _events.trySend(appContext.getString(R.string.settings_clear_failed)) }
+        synchronized(connectLock) {
+            connectGeneration++; forgottenBeforeLoad = true
+            _draft.value = null; _saved.value = null; _shouldBeConnected.value = false
+            retryAttempt = 0; retryJob?.cancel(); retryJob = null
+        }
+        storeIo { if (!store.clear()) emitEvent(R.string.settings_clear_failed) }
         client.disconnect(); stopService()
     }
     suspend fun setProgramScene(name: String) = client.setProgramScene(name)
     suspend fun screenshot(sourceName: String, width: Int): ByteArray? = client.screenshot(sourceName, width)
     fun refresh() = client.refresh()
     private fun beginConnect(url: String, password: String) {
-        synchronized(connectLock) {
+        val settings = ConnectionSettings(url, password)
+        val gen = synchronized(connectLock) {
             connectGeneration++
+            if (_draft.value == settings) draftGeneration = connectGeneration
             _shouldBeConnected.value = true; retryAttempt = 0; retryJob?.cancel(); retryJob = null
-            startService(); connectClient(ConnectionSettings(url, password))
+            connectGeneration
         }
+        startService()
+        if (synchronized(connectLock) { gen == connectGeneration && _shouldBeConnected.value }) connectClient(settings)
     }
     private fun scheduleRetry() {
-        if (!_shouldBeConnected.value || retryJob?.isActive == true) return
-        val delayMs = backoffDelayMs(retryAttempt); retryAttempt++
-        val captured = synchronized(connectLock) { connectGeneration to currentTarget() }
-        val target = captured.second ?: return
-        if (target.passwordUnreadable) return; retryJob = scope.launch {
-            delay(delayMs); retryJob = null
-            synchronized(connectLock) {
-                val conn = client.connection.value
-                if (retryStillValid(captured.first, connectGeneration, target, currentTarget()) &&
-                    _shouldBeConnected.value &&
-                    conn !is ConnectionState.Connected && conn !is ConnectionState.Connecting &&
-                    !(conn is ConnectionState.Failed && conn.authFailed)
-                ) connectClient(target)
+        synchronized(connectLock) {
+            if (!_shouldBeConnected.value || retryJob?.isActive == true) return
+            val delayMs = backoffDelayMs(retryAttempt); retryAttempt++
+            val target = currentTarget() ?: return; if (target.passwordUnreadable) return
+            val gen = connectGeneration
+            lateinit var selfJob: Job
+            selfJob = scope.launch(start = CoroutineStart.LAZY) {
+                delay(delayMs)
+                val go = synchronized(connectLock) {
+                    if (retryJob === selfJob) retryJob = null
+                    val conn = client.connection.value
+                    retryStillValid(gen, connectGeneration, target, currentTarget()) &&
+                        _shouldBeConnected.value &&
+                        conn !is ConnectionState.Connected && conn !is ConnectionState.Connecting &&
+                        !(conn is ConnectionState.Failed && conn.authFailed)
+                }
+                if (go) connectClient(target)
             }
+            retryJob = selfJob; selfJob.start()
         }
     }
-    private fun storeIo(block: () -> Unit) {
-        val prev = storeJob
-        storeJob = scope.launch(Dispatchers.IO) { prev?.join(); block() }
-    }
+    private fun storeIo(block: () -> Unit) { scope.launch(storeDispatcher) { block() } }
     private fun startService() {
-        appContext.startForegroundService(Intent(appContext, ConnectionService::class.java)); serviceSent = true
+        synchronized(connectLock) { serviceSent = true }
+        try {
+            appContext.startForegroundService(Intent(appContext, ConnectionService::class.java))
+        } catch (e: Exception) { synchronized(connectLock) { serviceSent = false } }
     }
     private fun stopService() {
-        if (!serviceSent) return
-        serviceSent = false
+        synchronized(connectLock) { if (!serviceSent) return; serviceSent = false }
         appContext.stopService(Intent(appContext, ConnectionService::class.java))
     }
     companion object {
