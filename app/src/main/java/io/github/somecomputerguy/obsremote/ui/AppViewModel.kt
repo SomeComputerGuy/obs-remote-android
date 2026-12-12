@@ -148,9 +148,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _setupPassword.value = s?.password ?: ""
     }
 
-    fun setSetupAddress(value: String) { _setupAddress.value = value; clearAuthError() }
+    fun setSetupAddress(value: String) { _setupAddress.value = value; _formError.value = null }
 
-    fun setSetupPassword(value: String) { _setupPassword.value = value; clearAuthError() }
+    fun setSetupPassword(value: String) { _setupPassword.value = value; clearAuthError(); _formError.value = null }
 
     fun onStart() {
         foreground.value = true
@@ -243,7 +243,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         manager.manualRetry()
     }
 
-    fun clearAuthError() { _authError.value = null; _formError.value = null }
+    fun clearAuthError() { _authError.value = null }
 
     fun reportPreviewWidth(px: Int) {
         previewWidthPx = previewRequestWidth(px, previewWidthPx)

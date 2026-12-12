@@ -30,6 +30,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
@@ -57,6 +59,7 @@ fun SetupScreen(viewModel: AppViewModel) {
     var showPassword by remember { mutableStateOf(false) }
     var addressError by rememberSaveable { mutableStateOf<String?>(null) }
     var showForgetConfirm by remember { mutableStateOf(false) }
+    val passwordFocus = remember { FocusRequester() }
     var showScanner by rememberSaveable { mutableStateOf(false) }
     var cameraError by rememberSaveable { mutableStateOf<String?>(null) }
     val cameraNeeded = stringResource(R.string.camera_permission_needed)
@@ -98,6 +101,7 @@ fun SetupScreen(viewModel: AppViewModel) {
             label = { Text(stringResource(R.string.server_address)) },
             placeholder = { Text(stringResource(R.string.server_address_placeholder)) },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
+            keyboardActions = KeyboardActions(onNext = { passwordFocus.requestFocus() }),
             singleLine = true,
             isError = addressError != null,
             supportingText = { addressError?.let { Text(it) } },
@@ -109,7 +113,7 @@ fun SetupScreen(viewModel: AppViewModel) {
         cameraError?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 8.dp)) }
         OutlinedTextField(
             value = password,
-            onValueChange = { viewModel.setSetupPassword(it); viewModel.clearAuthError() },
+            onValueChange = { viewModel.setSetupPassword(it) },
             label = { Text(stringResource(R.string.password)) },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = { onConnect() }),
@@ -122,7 +126,7 @@ fun SetupScreen(viewModel: AppViewModel) {
             singleLine = true,
             isError = authError != null,
             supportingText = { authError?.let { Text(it) } },
-            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+            modifier = Modifier.fillMaxWidth().padding(top = 4.dp).focusRequester(passwordFocus),
         )
         formError?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 8.dp)) }
         Button(
@@ -135,7 +139,7 @@ fun SetupScreen(viewModel: AppViewModel) {
                 modifier = Modifier.fillMaxWidth().padding(top = 12.dp).heightIn(min = 48.dp),
             ) { Text(stringResource(R.string.cancel)) }
         }
-        if (saved != null) {
+        if (draft != null || saved != null) {
             TextButton(
                 onClick = { showForgetConfirm = true },
                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp).heightIn(min = 48.dp),
