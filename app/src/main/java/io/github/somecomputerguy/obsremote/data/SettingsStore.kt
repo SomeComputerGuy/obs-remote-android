@@ -2,6 +2,7 @@ package io.github.somecomputerguy.obsremote.data
 
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import java.security.InvalidKeyException
 import java.security.KeyStore
@@ -51,19 +52,20 @@ class SettingsStore(context: Context) {
         return try {
             val editor = prefs.edit().putString(KEY_URL, settings.url)
             if (settings.password.isEmpty()) {
-                editor.remove(KEY_PW_IV).remove(KEY_PW_CT).remove(KEY_PW_ALIAS).commit()
+                if (settings.passwordUnreadable) editor.commit()
+                else editor.remove(KEY_PW_IV).remove(KEY_PW_CT).remove(KEY_PW_ALIAS).commit()
             } else {
                 val currentAlias = prefs.getString(KEY_PW_ALIAS, ALIAS)?.takeIf { it == ALIAS || it == ALIAS_ALT } ?: ALIAS
                 var result: Pair<String, Pair<String, String>>? = null
                 try {
                     result = currentAlias to encrypt(settings.password, currentAlias)
                 } catch (e: Exception) {
-                    if (!isBadKey(e)) return false
+                    if (!isBadKeyError(e)) return false
                     val newAlias = if (currentAlias == ALIAS) ALIAS_ALT else ALIAS
                     result = try {
                         newAlias to encrypt(settings.password, newAlias)
                     } catch (e: Exception) {
-                        if (!isBadKey(e)) return false
+                        if (!isBadKeyError(e)) return false
                         try { keyStore().deleteEntry(newAlias) } catch (e: Exception) { return false }
                         try { newAlias to encrypt(settings.password, newAlias) } catch (e: Exception) { return false }
                     }
@@ -131,18 +133,6 @@ class SettingsStore(context: Context) {
         return generator.generateKey() as SecretKey
     }
 
-    private fun isBadKey(e: Throwable): Boolean {
-        if (e is InvalidKeyException || e is UnrecoverableKeyException) return true
-        if (e !is KeyStoreException && e !is ProviderException) return false
-        val seen = mutableSetOf<Throwable>()
-        var cause = e.cause
-        while (cause != null && seen.add(cause)) {
-            if (cause is InvalidKeyException || cause is UnrecoverableKeyException) return true
-            cause = cause.cause
-        }
-        return false
-    }
-
     private companion object {
         const val FILE = "connection"
         const val KEY_URL = "url"
@@ -154,4 +144,15 @@ class SettingsStore(context: Context) {
         const val TRANSFORMATION = "AES/GCM/NoPadding"
         const val TAG_BITS = 128
     }
+}
+
+internal fun isBadKeyError(e: Throwable): Boolean {
+    var cause: Throwable? = e
+    val seen = mutableSetOf<Throwable>()
+    while (cause != null && seen.add(cause)) {
+        if (cause is KeyPermanentlyInvalidatedException || cause is InvalidKeyException ||
+            cause is UnrecoverableKeyException || cause is KeyStoreException || cause is ProviderException) return true
+        cause = cause.cause
+    }
+    return false
 }

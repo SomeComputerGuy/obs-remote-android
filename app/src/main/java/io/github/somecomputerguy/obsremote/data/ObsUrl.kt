@@ -21,9 +21,10 @@ object ObsUrl {
         if (url.host.isEmpty()) return null
 
         val authority = afterScheme.takeWhile { it != '/' && it != '?' && it != '#' }
-        if ('\\' in authority) return null
+        if ('\\' in authority || '%' in authority) return null
         if ('@' in authority) return null
         val hostPort = authority.substringAfterLast('@')
+        if (hostPort.startsWith("[") && hostPort.substringAfter(']', "").let { it.isNotEmpty() && !it.startsWith(":") }) return null
         val portText = when {
             hostPort.startsWith("[") -> hostPort.substringAfter(']', "").removePrefix(":")
                 .takeIf { hostPort.substringAfter(']', "").startsWith(":") }
