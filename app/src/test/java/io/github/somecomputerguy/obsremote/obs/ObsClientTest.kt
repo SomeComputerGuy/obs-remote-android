@@ -252,10 +252,11 @@ class ObsClientTest {
     private fun newClient(
         requestTimeoutMs: Long = 10_000L,
         identifyTimeoutMs: Long = 10_000L,
+        initialDeadlineMs: Long = 30_000L,
     ): ObsClient {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         scopes += scope
-        return ObsClient(scope, requestTimeoutMs = requestTimeoutMs, identifyTimeoutMs = identifyTimeoutMs)
+        return ObsClient(scope, requestTimeoutMs = requestTimeoutMs, identifyTimeoutMs = identifyTimeoutMs, initialDeadlineMs = initialDeadlineMs)
             .also { clients += it }
     }
 
@@ -270,6 +271,12 @@ class ObsClientTest {
 
     private suspend fun awaitScenes(client: ObsClient, pred: (SceneState) -> Boolean): SceneState {
         return withTimeout(5_000) { client.scenes.first(pred) }
+    }
+
+    private suspend fun staleCycle(fake: FakeObs, client: ObsClient) {
+        val before = fake.heldSceneListCount
+        withTimeout(5_000) { while (fake.heldSceneListCount == before && client.connection.value !is ConnectionState.Failed) kotlinx.coroutines.delay(10) }
+        fake.sendEvent("CurrentProgramSceneChanged", JSONObject().put("sceneName", "Scene C")); fake.releaseHeldSceneList()
     }
 
     @Test
@@ -1014,5 +1021,47 @@ class ObsClientTest {
         assertEquals(listOf("Scene C", "Scene B", "Scene A"), client.scenes.value.scenes)
         assertEquals("Scene C", client.scenes.value.programScene)
         assertTrue(fake.sceneListRequests > 20)
+    }
+    @Test fun initialLoadOverallDeadlineEndsEndlessStaleRetries() = runBlocking {
+        val fake = FakeObs(holdAllSceneListResponses = true); val client = newClient(initialDeadlineMs = 800)
+        client.connect(startServer(fake), "testpassword"); awaitConnected(client)
+        withTimeout(6_000) { while (client.connection.value !is ConnectionState.Failed) staleCycle(fake, client) }
+        val failed = client.connection.value as ConnectionState.Failed
+        assertFalse(failed.authFailed); assertTrue(failed.message.startsWith("Couldn't load the scene list:")); assertFalse(client.initialLoadComplete.value)
+    }
+    @Test fun nonInitialRefreshIsNotBoundByInitialDeadline() = runBlocking {
+        val fake = FakeObs(); val client = newClient(initialDeadlineMs = 900)
+        client.connect(startServer(fake), "testpassword"); awaitConnected(client); awaitScenes(client) { it.scenes.isNotEmpty() }
+        kotlinx.coroutines.delay(1_000) // the Identified-anchored initial deadline has passed
+        fake.holdAllSceneListResponses = true; fake.scenes = listOf("Alpha" to 0, "Beta" to 1); fake.programScene = "Alpha"; client.refresh()
+        repeat(3) { staleCycle(fake, client) }
+        val before = fake.heldSceneListCount; withTimeout(5_000) { while (fake.heldSceneListCount == before) kotlinx.coroutines.delay(10) }
+        fake.releaseHeldSceneList()
+        assertEquals(listOf("Beta", "Alpha"), awaitScenes(client) { it.scenes == listOf("Beta", "Alpha") }.scenes)
+        assertEquals(ConnectionState.Connected, client.connection.value)
+    }
+    @Test fun thirdConsecutiveMalformedFrameFailsGoodFrameResets() = runBlocking {
+        val fake = FakeObs(); val client = newClient()
+        client.connect(startServer(fake), "testpassword"); awaitConnected(client); awaitScenes(client) { it.scenes.isNotEmpty() }
+        fake.socket?.send("not json {{{"); fake.socket?.send("{\"op\":5}")
+        fake.sendEvent("CurrentProgramSceneChanged", JSONObject().put("sceneName", "Scene C")); awaitScenes(client) { it.programScene == "Scene C" }
+        fake.socket?.send("not json {{{"); fake.socket?.send("{\"op\":5}")
+        fake.sendEvent("CurrentProgramSceneChanged", JSONObject().put("sceneName", "Scene B")); awaitScenes(client) { it.programScene == "Scene B" }
+        assertEquals(ConnectionState.Connected, client.connection.value)
+        repeat(3) { fake.socket?.send("not json {{{") }
+        val failed = awaitFailed(client); assertFalse(failed.authFailed); assertEquals("Server sent invalid messages", failed.message)
+    }
+    @Test fun failureTextCleanedTruncatedAndUrlRedacted() = runBlocking {
+        val fake = FakeObs(); var listener: WebSocketListener? = null; var sock: WebSocket? = null
+        val http = object : OkHttpClient() { override fun newWebSocket(r: Request, l: WebSocketListener): WebSocket { listener = l; return super.newWebSocket(r, l).also { sock = it } } }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default); scopes += scope; val client = ObsClient(scope, http).also { clients += it }
+        val url = startServer(fake).replaceFirst("ws://", "ws://user:secret@")
+        client.connect(url, "testpassword"); awaitConnected(client); awaitScenes(client) { it.scenes.isNotEmpty() }
+        listener!!.onFailure(sock!!, IOException("failed $url " + "x".repeat(300) + "\nsecond"), null)
+        val f = client.connection.value as ConnectionState.Failed; val hp = ObsClient.hostPortFor(url)
+        assertFalse(f.authFailed); assertFalse(f.message.contains("secret")); assertFalse(f.message.contains("user:"))
+        assertFalse(f.message.contains("\n")); assertTrue(f.message.startsWith("Can't connect to $hp: ")); assertTrue(f.message.removePrefix("Can't connect to $hp: ").length <= 200)
+        val c2 = newClient(); c2.connect("ws://user:topsecret@h:badport/", ""); val f2 = awaitFailed(c2)
+        assertFalse(f2.message.contains("topsecret")); assertTrue(f2.message.contains("h:4455"))
     }
 }
