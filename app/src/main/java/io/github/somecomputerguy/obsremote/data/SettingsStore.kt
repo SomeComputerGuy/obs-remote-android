@@ -96,7 +96,10 @@ class SettingsStore internal constructor(private val prefs: SettingsPrefs, priva
         var before: Map<String, *>? = null
         val committed = try {
             before = prefs.all
-            prefs.edit().clear().commit()
+            val savedUrl = prefs.getString(KEY_URL)
+            val editor = prefs.edit().remove(KEY_URL).remove(KEY_PW_IV).remove(KEY_PW_CT).remove(KEY_PW_ALIAS)
+            if (savedUrl != null) editor.remove(sceneOrderKey(savedUrl))
+            editor.commit()
         } catch (e: Exception) {
             false
         }
@@ -107,6 +110,33 @@ class SettingsStore internal constructor(private val prefs: SettingsPrefs, priva
         return committed && restored
     }
 
+    fun sceneOrder(serverUrl: String): List<String> = try {
+        decodeSceneOrder(prefs.getString(sceneOrderKey(serverUrl)))
+    } catch (e: Exception) {
+        emptyList()
+    }
+
+    // Presence of the stored string is the test: a corrupt/empty-decoding value still counts
+    // as stored (it is cleared by reset/clearSceneOrder).
+    fun hasSceneOrder(serverUrl: String): Boolean = try {
+        prefs.getString(sceneOrderKey(serverUrl)) != null
+    } catch (e: Exception) {
+        false
+    }
+
+    fun saveSceneOrder(serverUrl: String, order: List<String>): Boolean =
+        commitSingleKey(sceneOrderKey(serverUrl), if (order.isEmpty()) null else encodeSceneOrder(order))
+
+    fun clearSceneOrder(serverUrl: String): Boolean = commitSingleKey(sceneOrderKey(serverUrl), null)
+
+    fun loadHoldMode(): Boolean = try {
+        prefs.getString(KEY_HOLD_MODE) != "false"
+    } catch (e: Exception) {
+        true
+    }
+
+    fun saveHoldMode(enabled: Boolean): Boolean = commitSingleKey(KEY_HOLD_MODE, enabled.toString())
+
     private fun restoreWithRetry(restore: () -> Boolean): Boolean { repeat(3) { if (restore()) return true }; return false }
     private fun deleteKey(alias: String): Boolean {
         try { cipher.deleteEntry(alias); return true } catch (e: Exception) { }
@@ -114,6 +144,21 @@ class SettingsStore internal constructor(private val prefs: SettingsPrefs, priva
     }
     private fun restoreSnapshot(before: Map<String, *>): Boolean = try { val e = prefs.edit(); for (k in KEYS) { val v = before[k] as? String; if (v == null) e.remove(k) else e.putString(k, v) }; e.commit() } catch (e: Exception) { false }
     private fun restoreAll(before: Map<String, *>): Boolean = try { val e = prefs.edit().clear(); for ((k, v) in before) if (v is String) e.putString(k, v); e.commit() } catch (e: Exception) { false }
+    private fun restoreKey(key: String, value: String?): Boolean = try { val e = prefs.edit(); if (value == null) e.remove(key) else e.putString(key, value); e.commit() } catch (e: Exception) { false }
+    private fun commitSingleKey(key: String, value: String?): Boolean {
+        var previous: String? = null
+        var snapshotTaken = false
+        val committed = try {
+            previous = prefs.getString(key); snapshotTaken = true
+            val editor = prefs.edit()
+            if (value == null) editor.remove(key) else editor.putString(key, value)
+            editor.commit()
+        } catch (e: Exception) {
+            false
+        }
+        val restored = if (committed || !snapshotTaken) true else restoreWithRetry { restoreKey(key, previous) }
+        return committed && restored
+    }
 
     private companion object {
         const val FILE = "connection"
@@ -121,6 +166,7 @@ class SettingsStore internal constructor(private val prefs: SettingsPrefs, priva
         const val KEY_PW_IV = "pw_iv"
         const val KEY_PW_CT = "pw_ct"
         const val KEY_PW_ALIAS = "pw_alias"
+        const val KEY_HOLD_MODE = "hold_mode_enabled"
         const val ALIAS = "obsr_password"
         const val ALIAS_ALT = "obsr_password_2"
         private val KEYS = listOf(KEY_URL, KEY_PW_IV, KEY_PW_CT, KEY_PW_ALIAS)

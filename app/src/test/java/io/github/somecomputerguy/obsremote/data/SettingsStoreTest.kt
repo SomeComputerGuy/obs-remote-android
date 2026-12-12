@@ -55,6 +55,75 @@ class SettingsStoreTest {
         val prefs = FakePrefs(); val cipher = FakeCipher(); val store = store(prefs, cipher); assertTrue(store.save(ConnectionSettings("ws://h:4455", "pw"))); assertTrue(store.clear())
         assertNull(store.load()); assertTrue(prefs.map.isEmpty()); assertEquals(listOf("obsr_password", "obsr_password_2"), cipher.deleted)
     }
+    @Test fun clearKeepsHoldModeAndOtherServersOrderButDeletesSavedServersOrder() {
+        val prefs = FakePrefs(); val cipher = FakeCipher(); val store = store(prefs, cipher)
+        assertTrue(store.save(ConnectionSettings("ws://h:4455", "pw")))
+        assertTrue(store.saveSceneOrder("ws://h:4455", listOf("B", "A")))
+        assertTrue(store.saveSceneOrder("ws://other:4455", listOf("X", "Y")))
+        assertTrue(store.saveHoldMode(false))
+        assertTrue(store.clear())
+        assertNull(store.load()); assertEquals(listOf("obsr_password", "obsr_password_2"), cipher.deleted)
+        assertFalse(prefs.map.containsKey("url")); assertFalse(prefs.map.containsKey("pw_iv")); assertFalse(prefs.map.containsKey("pw_ct")); assertFalse(prefs.map.containsKey("pw_alias"))
+        assertFalse(store.hasSceneOrder("ws://h:4455")); assertEquals(emptyList<String>(), store.sceneOrder("ws://h:4455"))
+        assertEquals(listOf("X", "Y"), store.sceneOrder("ws://other:4455"))
+        assertFalse(store.loadHoldMode())
+    }
+    @Test fun sceneOrderSaveLoadPerServerIsolatedAndNormalizedEqualUrlsShare() {
+        val prefs = FakePrefs(); val store = store(prefs)
+        assertTrue(store.saveSceneOrder("192.168.1.10:4455", listOf("B", "A", "emoji 🎬", "with\nnewline")))
+        assertEquals(listOf("B", "A", "emoji 🎬", "with\nnewline"), store.sceneOrder("ws://192.168.1.10:4455"))
+        assertTrue(store.saveSceneOrder("ws://other:4455", listOf("Z")))
+        assertEquals(listOf("Z"), store.sceneOrder("ws://other:4455"))
+        assertEquals(listOf("B", "A", "emoji 🎬", "with\nnewline"), store.sceneOrder("192.168.1.10"))
+        assertEquals(emptyList<String>(), store.sceneOrder("ws://never-saved:4455"))
+    }
+    @Test fun hasSceneOrderPresenceIncludingCorruptValue() {
+        val prefs = FakePrefs(); val store = store(prefs)
+        assertFalse(store.hasSceneOrder("ws://h:4455"))
+        assertTrue(store.saveSceneOrder("ws://h:4455", listOf("A")))
+        assertTrue(store.hasSceneOrder("ws://h:4455"))
+        prefs.map["scene_order:ws://h:4455"] = "!!!corrupt!!!"
+        assertTrue(store.hasSceneOrder("ws://h:4455")); assertEquals(emptyList<String>(), store.sceneOrder("ws://h:4455"))
+        prefs.map["scene_order:ws://h:4455"] = ""; assertTrue(store.hasSceneOrder("ws://h:4455"))
+    }
+    @Test fun saveSceneOrderEmptyRemovesKeyAndClearSceneOrderOnlyThatServer() {
+        val prefs = FakePrefs(); val store = store(prefs)
+        assertTrue(store.saveSceneOrder("ws://h:4455", listOf("A"))); assertTrue(store.saveSceneOrder("ws://other:4455", listOf("Z")))
+        assertTrue(store.saveSceneOrder("ws://h:4455", emptyList()))
+        assertFalse(store.hasSceneOrder("ws://h:4455")); assertFalse(prefs.map.containsKey("scene_order:ws://h:4455"))
+        assertEquals(listOf("Z"), store.sceneOrder("ws://other:4455"))
+        assertTrue(store.saveSceneOrder("ws://h:4455", listOf("A", "B")))
+        assertTrue(store.clearSceneOrder("ws://h:4455"))
+        assertFalse(store.hasSceneOrder("ws://h:4455")); assertEquals(listOf("Z"), store.sceneOrder("ws://other:4455"))
+    }
+    @Test fun failedSceneOrderCommitRollsBackPreviousValueAndAbsence() {
+        val prefs = FakePrefs(); val store = store(prefs)
+        assertTrue(store.saveSceneOrder("ws://h:4455", listOf("Old")))
+        prefs.commits += listOf(false, true); assertFalse(store.saveSceneOrder("ws://h:4455", listOf("New")))
+        assertEquals(listOf("Old"), store.sceneOrder("ws://h:4455"))
+        prefs.commits += listOf(false, false, false, false); assertFalse(store.saveSceneOrder("ws://h:4455", listOf("Newer")))
+        val prefs2 = FakePrefs(); val store2 = store(prefs2)
+        prefs2.commits += listOf(false, true); assertFalse(store2.saveSceneOrder("ws://h:4455", listOf("A")))
+        assertFalse(store2.hasSceneOrder("ws://h:4455"))
+        prefs2.commits += listOf(false, true); assertFalse(store2.clearSceneOrder("ws://h:4455"))
+        assertFalse(store2.hasSceneOrder("ws://h:4455"))
+        assertTrue(store2.saveSceneOrder("ws://h:4455", listOf("A")))
+        prefs2.commits += listOf(false, true); assertFalse(store2.clearSceneOrder("ws://h:4455"))
+        assertEquals(listOf("A"), store2.sceneOrder("ws://h:4455"))
+    }
+    @Test fun holdModeDefaultTrueRoundTripAndRollback() {
+        val prefs = FakePrefs(); val store = store(prefs)
+        assertTrue(store.loadHoldMode())
+        assertTrue(store.saveHoldMode(false)); assertFalse(store.loadHoldMode()); assertEquals("false", prefs.map["hold_mode_enabled"])
+        assertTrue(store.saveHoldMode(true)); assertTrue(store.loadHoldMode()); assertEquals("true", prefs.map["hold_mode_enabled"])
+        prefs.commits += listOf(false, true); assertFalse(store.saveHoldMode(false)); assertTrue(store.loadHoldMode())
+        prefs.map["hold_mode_enabled"] = "garbage"; assertTrue(store.loadHoldMode())
+        prefs.map["hold_mode_enabled"] = 1; assertTrue(store.loadHoldMode())
+    }
+    @Test fun sceneOrderToleratesNonStringStoredValue() {
+        val prefs = FakePrefs(); val store = store(prefs); prefs.map["scene_order:ws://h:4455"] = 42
+        assertEquals(emptyList<String>(), store.sceneOrder("ws://h:4455")); assertFalse(store.hasSceneOrder("ws://h:4455"))
+    }
     @Test fun saveRotatesAliasWhenCurrentKeyIsBad() {
         val prefs = FakePrefs(); val cipher = FakeCipher(mutableSetOf("obsr_password")); val store = store(prefs, cipher); assertTrue(store.save(ConnectionSettings("ws://h:4455", "pw")))
         assertEquals("obsr_password_2", prefs.map["pw_alias"]); assertEquals(listOf("obsr_password"), cipher.deleted); assertEquals("pw", store.load()?.password)
