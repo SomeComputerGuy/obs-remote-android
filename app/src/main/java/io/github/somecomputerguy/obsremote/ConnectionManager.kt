@@ -12,6 +12,8 @@ import java.net.URI
 internal fun backoffDelayMs(attempt: Int): Long = when (attempt) {
     0 -> 5_000L; 1 -> 10_000L; 2 -> 30_000L; else -> 60_000L
 }
+internal fun retryStillValid(capturedGen: Int, generation: Int, captured: ConnectionSettings?, current: ConnectionSettings?): Boolean =
+    capturedGen == generation && captured != null && captured == current
 internal fun hostOfUrl(url: String): String {
     val uri = runCatching { URI(url) }.getOrNull()
     return uri?.host?.takeIf { it.isNotEmpty() } ?: uri?.authority?.takeIf { it.isNotEmpty() } ?: url
@@ -43,6 +45,7 @@ class ConnectionManager private constructor(context: Context) {
     val events: SharedFlow<String> = _events.asSharedFlow()
     private var retryJob: Job? = null
     private var retryAttempt = 0
+    private val connectLock = Any(); private var connectGeneration = 0
     private var storeJob: Job? = null
     private var serviceSent = false
     init {
@@ -79,14 +82,25 @@ class ConnectionManager private constructor(context: Context) {
         if (conn !is ConnectionState.Connected && conn !is ConnectionState.Connecting &&
             !(conn is ConnectionState.Failed && conn.authFailed)) client.connect(target.url, target.password)
     }
-    fun resumeSavedConnection() {
-        val target = _saved.value ?: return
-        if (target.passwordUnreadable) return
-        _shouldBeConnected.value = true; retryJob?.cancel(); retryJob = null; startService()
-        val conn = client.connection.value
-        if (conn !is ConnectionState.Connected && conn !is ConnectionState.Connecting) client.connect(target.url, target.password)
+    fun cancelDraft() {
+        val forceSaved = _draft.value != null && _draft.value != _saved.value
+        synchronized(connectLock) {
+            connectGeneration++
+            _draft.value = null
+            retryAttempt = 0; retryJob?.cancel(); retryJob = null
+            val target = _saved.value
+            if (target == null || target.passwordUnreadable) {
+                _shouldBeConnected.value = false
+                client.disconnect(); stopService()
+                return
+            }
+            _shouldBeConnected.value = true; startService()
+            val conn = client.connection.value
+            if (forceSaved || (conn !is ConnectionState.Connected && conn !is ConnectionState.Connecting)) {
+                client.connect(target.url, target.password)
+            }
+        }
     }
-    fun clearDraft() { _draft.value = null }
     fun manualRetry() {
         val target = currentTarget() ?: return
         if (target.passwordUnreadable) return
@@ -106,21 +120,27 @@ class ConnectionManager private constructor(context: Context) {
     suspend fun screenshot(sourceName: String, width: Int): ByteArray? = client.screenshot(sourceName, width)
     fun refresh() = client.refresh()
     private fun beginConnect(url: String, password: String) {
-        _shouldBeConnected.value = true; retryAttempt = 0; retryJob?.cancel(); retryJob = null
-        startService(); client.connect(url, password)
+        synchronized(connectLock) {
+            connectGeneration++
+            _shouldBeConnected.value = true; retryAttempt = 0; retryJob?.cancel(); retryJob = null
+            startService(); client.connect(url, password)
+        }
     }
     private fun scheduleRetry() {
         if (!_shouldBeConnected.value || retryJob?.isActive == true) return
         val delayMs = backoffDelayMs(retryAttempt); retryAttempt++
-        retryJob = scope.launch {
+        val captured = synchronized(connectLock) { connectGeneration to currentTarget() }
+        val target = captured.second ?: return
+        if (target.passwordUnreadable) return; retryJob = scope.launch {
             delay(delayMs); retryJob = null
-            if (!_shouldBeConnected.value) return@launch
-            val conn = client.connection.value
-            if (conn is ConnectionState.Connected || conn is ConnectionState.Connecting) return@launch
-            if (conn is ConnectionState.Failed && conn.authFailed) return@launch
-            val target = currentTarget() ?: return@launch
-            if (target.passwordUnreadable) return@launch
-            client.connect(target.url, target.password)
+            synchronized(connectLock) {
+                val conn = client.connection.value
+                if (retryStillValid(captured.first, connectGeneration, target, currentTarget()) &&
+                    _shouldBeConnected.value &&
+                    conn !is ConnectionState.Connected && conn !is ConnectionState.Connecting &&
+                    !(conn is ConnectionState.Failed && conn.authFailed)
+                ) client.connect(target.url, target.password)
+            }
         }
     }
     private fun storeIo(block: () -> Unit) {
