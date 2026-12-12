@@ -29,9 +29,14 @@ internal fun screenshotSampleSize(srcWidth: Int, srcHeight: Int, requestedWidth:
     if (requestedWidth <= 0 || srcWidth <= 0 || srcHeight <= 0) return 0
     if (srcWidth > 16_384 || srcHeight > 16_384 || srcWidth.toLong() * srcHeight.toLong() > 64_000_000L) return 0
     var sample = 1
-    while (srcWidth / (sample * 2) >= requestedWidth) sample *= 2
+    while (srcWidth / (sample * 2) >= requestedWidth || sampledPixels(srcWidth, srcHeight, sample) > 4_000_000L) sample *= 2
     return sample
 }
+
+private fun sampledPixels(srcWidth: Int, srcHeight: Int, sample: Int): Long =
+    ((srcWidth + sample - 1) / sample).toLong() * ((srcHeight + sample - 1) / sample)
+
+internal fun cleanServerText(text: String): String = text.replace(Regex("\\s+"), " ").trim().take(200)
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val manager: ConnectionManager = ConnectionManager.get(application)
@@ -62,7 +67,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val _snackbar = Channel<String>(Channel.BUFFERED)
     val snackbarEvents: Flow<String> = _snackbar.receiveAsFlow()
     private val foreground = MutableStateFlow(false)
-    private var previewWidthPx = 640
+    @Volatile private var previewWidthPx = 640
     private var previewJob: Job? = null
     private var screenDecided = false
     private var enteredForegroundOnce = false
@@ -183,7 +188,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         foreground.value = false
         wasStopped = true
         _preview.value = null
-        previewJob?.cancel(); previewJob = null
+        previewJob?.cancel()
     }
 
     fun connectFromSetup(url: String, password: String) {
@@ -262,9 +267,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 manager.setProgramScene(name)
             } catch (e: CancellationException) { throw e
-            } catch (e: ObsRequestException) { _snackbar.trySend(e.message ?: string(R.string.obs_rejected))
-            } catch (e: IllegalStateException) { _snackbar.trySend(e.message ?: string(R.string.not_connected))
-            } catch (e: Exception) { _snackbar.trySend(e.message ?: string(R.string.scene_switch_failed)) }
+            } catch (e: ObsRequestException) { _snackbar.trySend(cleanServerText(e.message ?: string(R.string.obs_rejected)))
+            } catch (e: IllegalStateException) { _snackbar.trySend(cleanServerText(e.message ?: string(R.string.not_connected)))
+            } catch (e: Exception) { _snackbar.trySend(cleanServerText(e.message ?: string(R.string.scene_switch_failed))) }
         }
     }
 
@@ -287,30 +292,43 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun startPreviewLoop() {
-        if (previewJob?.isActive == true || !previewActive()) return
+        if (!previewActive()) return
+        val old = previewJob
+        if (old?.isActive == true) return
         lateinit var loopJob: Job
         loopJob = viewModelScope.launch(start = CoroutineStart.LAZY) {
             var backoffMs = 100L
             var lastGoodAt = System.nanoTime()
+            var unavailableAnnounced = false
             try {
+                withContext(NonCancellable) { old?.join() }
                 while (isActive && previewJob === loopJob && previewActive()) {
-                    val scene = manager.scenes.value.programScene ?: break
-                    val bytes = try {
-                        manager.screenshot(scene, previewWidthPx)
-                    } catch (e: CancellationException) { throw e
-                    } catch (e: Exception) { null }
-                    val bitmap = if (bytes == null) null else withContext(Dispatchers.Default) {
-                        decodeBounded(bytes, previewWidthPx)
+                    val width = previewWidthPx
+                    val frame = withContext(Dispatchers.Default) {
+                        val scene = manager.scenes.value.programScene
+                        val bytes = if (scene == null) null else try {
+                            manager.screenshot(scene, width)
+                        } catch (e: CancellationException) { throw e
+                        } catch (e: Exception) { null }
+                        scene to if (bytes == null) null else decodeBounded(bytes, width)
                     }
+                    val scene = frame.first ?: break
                     val current = previewJob === loopJob
-                    if (bitmap != null) {
-                        if (current && previewActive() && manager.scenes.value.programScene == scene) _preview.value = bitmap
-                        if (current) { backoffMs = 100L; lastGoodAt = System.nanoTime(); _previewStale.value = false }
+                    var published = false
+                    val bmp = frame.second
+                    if (bmp != null && current && previewActive() && manager.scenes.value.programScene == scene) {
+                        _preview.value = bmp
+                        published = true
+                        backoffMs = 100L; lastGoodAt = System.nanoTime(); _previewStale.value = false; unavailableAnnounced = false
                     } else if (current && (System.nanoTime() - lastGoodAt) / 1_000_000 >= 3_000L) {
                         _previewStale.value = true
+                        if (_preview.value == null && !unavailableAnnounced) {
+                            unavailableAnnounced = true
+                            _snackbar.trySend(string(R.string.no_preview))
+                        }
                     }
                     delay(backoffMs)
-                    if (bitmap == null && current) backoffMs = (backoffMs * 2).coerceAtMost(2_000L)
+                    if (!published && current) backoffMs = (backoffMs * 2).coerceAtMost(2_000L)
                 }
             } finally { if (previewJob === loopJob) previewJob = null }
         }
