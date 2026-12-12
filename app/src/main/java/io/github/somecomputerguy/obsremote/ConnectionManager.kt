@@ -98,6 +98,9 @@ class ConnectionManager private constructor(context: Context) {
     // Accessed only under connectLock; bumped on optimistic order writes so a stale collector
     // read (or a stale write-failure resync) cannot overwrite a newer in-memory order.
     private var orderWriteSeq = 0
+    // Same discipline for hold-mode writes: a stale write-failure resync must not flip back
+    // a newer toggle the user made while this write was still queued.
+    private var holdWriteSeq = 0
     init {
         scope.launch(storeDispatcher) {
             val loaded = try { store.load() } catch (e: Exception) { emitEvent("Couldn't read the saved connection settings. Enter the server again."); null }
@@ -339,12 +342,12 @@ class ConnectionManager private constructor(context: Context) {
         return scope.launch { }
     }
     fun setHoldMode(enabled: Boolean) {
-        _holdMode.value = enabled
+        val seq = synchronized(connectLock) { _holdMode.value = enabled; holdWriteSeq++; holdWriteSeq }
         storeIo {
             synchronized(storeWriteLock) {
                 if (!store.saveHoldMode(enabled)) {
                     val restored = store.loadHoldMode()
-                    if (_holdMode.value == enabled) _holdMode.value = restored
+                    synchronized(connectLock) { if (holdWriteSeq == seq) _holdMode.value = restored }
                 }
             }
         }
@@ -359,7 +362,10 @@ class ConnectionManager private constructor(context: Context) {
         }
         storeIo {
             synchronized(storeWriteLock) {
-                if (!store.saveSceneOrder(url, ordered)) {
+                // Recheck under the lock: forget() nulls the target synchronously, so a queued
+                // save must not recreate a forgotten server's order after clear() has run.
+                val stillTarget = synchronized(connectLock) { currentTarget()?.url == url }
+                if (stillTarget && !store.saveSceneOrder(url, ordered)) {
                     val (order, has) = try { store.sceneOrder(url) to store.hasSceneOrder(url) } catch (e: Exception) { emptyList<String>() to false }
                     synchronized(connectLock) {
                         if (orderWriteSeq == seq && currentTarget()?.url == url) { _storedOrder.value = order; _hasCustomOrder.value = has }
