@@ -19,12 +19,16 @@ object ObsUrl {
         if (url.host.isEmpty()) return null
 
         val authority = afterScheme.takeWhile { it != '/' && it != '?' && it != '#' }
-        val hasExplicitPort = if (authority.startsWith("[")) {
-            authority.substringAfter(']', "").startsWith(":")
-        } else {
-            ':' in authority.substringAfterLast('@')
+        if ('@' in authority) return null
+        val hostPort = authority.substringAfterLast('@')
+        val portText = when {
+            hostPort.startsWith("[") -> hostPort.substringAfter(']', "").removePrefix(":")
+                .takeIf { hostPort.substringAfter(']', "").startsWith(":") }
+            ':' in hostPort -> hostPort.substringAfterLast(':')
+            else -> null
         }
-        if (hasExplicitPort && url.port !in 1..65535) return null
+        if (portText != null && (portText.isEmpty() || !portText.all(Char::isDigit) || (portText.toIntOrNull() ?: 0) !in 1..65535)) return null
+        val hasExplicitPort = portText != null
 
         val effectivePort = when {
             hasExplicitPort -> url.port
