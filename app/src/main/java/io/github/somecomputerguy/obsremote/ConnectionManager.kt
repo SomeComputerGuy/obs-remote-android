@@ -33,6 +33,12 @@ internal fun authFailureAppliesAtPendingClear(state: ConnectionState, gen: Int, 
     gen == generation && authFailureApplies(state, state)
 internal fun promotionClaimable(draft: ConnectionSettings?, saved: ConnectionSettings?, settings: ConnectionSettings, previous: ConnectionSettings?): Boolean =
     draft == settings && saved == previous
+internal fun promotionStillCurrent(draftGen: Int, generation: Int, draftSocketGen: Int, conn: ConnectionState, initialLoadComplete: Boolean, socketId: Int, expectedSocketId: Int, draft: ConnectionSettings?, saved: ConnectionSettings?, settings: ConnectionSettings, previous: ConnectionSettings?): Boolean =
+    draftGen == generation && draftSocketGen == generation &&
+        draftValidatedForSocket(conn, initialLoadComplete, socketId, expectedSocketId) &&
+        promotionClaimable(draft, saved, settings, previous)
+internal fun sceneOrderWriteValid(capturedEpoch: Int, forgetEpoch: Int, capturedSeq: Int, currentSeq: Int, capturedUrl: String, currentUrl: String?): Boolean =
+    capturedEpoch == forgetEpoch && capturedSeq == currentSeq && capturedUrl == currentUrl
 internal fun serviceStartFailureShouldRetry(current: Boolean, background: Boolean): Boolean = current && !background
 internal const val UNKNOWN_HOST = "unknown host"
 internal fun hostOfUrl(url: String): String {
@@ -105,6 +111,18 @@ class ConnectionManager private constructor(context: Context) {
     // a newer toggle the user made while this write was still queued.
     private var holdWriteSeq = 0
     private var holdDelayWriteSeq = 0
+    // Bumped synchronously by forget() so a queued scene-order write captured for the forgotten
+    // server stays invalid even if the same URL is re-added before that write runs. The
+    // pending/writer fields below are likewise touched only under connectLock (coalescing:
+    // repeated calls overwrite the pending value; a single writer persists the latest).
+    private var forgetEpoch = 0
+    private var sceneOrderPendingUrl: String? = null
+    private var sceneOrderPendingOrder: List<String> = emptyList()
+    private var sceneOrderPendingSeq = -1
+    private var sceneOrderPendingEpoch = -1
+    private var sceneOrderWriterActive = false
+    private var holdDelayPending: Pair<Int, Int>? = null
+    private var holdDelayWriterActive = false
     init {
         scope.launch(storeDispatcher) {
             val loaded = try { store.load() } catch (e: Exception) { emitEvent("Couldn't read the saved connection settings. Enter the server again."); null }
@@ -194,15 +212,30 @@ class ConnectionManager private constructor(context: Context) {
         }
         storeIo {
             synchronized(storeWriteLock) {
-                if (!synchronized(connectLock) { _draft.value == settings }) return@synchronized
+                // Full currency recheck BEFORE any disk write: a draft cancelled, superseded
+                // or disconnected while this save sat queued must not be persisted.
+                fun stillCurrent(): Boolean = promotionStillCurrent(
+                    draftGeneration, connectGeneration, draftSocketGen, client.connection.value,
+                    client.initialLoadComplete.value, client.connectionGeneration.value, draftSocketId,
+                    _draft.value, _saved.value, settings, previous)
+                if (!synchronized(connectLock) { stillCurrent() }) return@synchronized
                 if (store.save(settings)) {
-                    synchronized(connectLock) {
-                        if (promotionClaimable(_draft.value, _saved.value, settings, previous)) { _draft.value = null; _saved.value = settings }
-                        promoteSaveFailedNotified = false
+                    val claimed = synchronized(connectLock) {
+                        if (stillCurrent()) { _draft.value = null; _saved.value = settings; promoteSaveFailedNotified = false; true } else false
+                    }
+                    if (!claimed) {
+                        // Superseded during the write itself: restore the authoritative saved
+                        // server on disk, still under storeWriteLock so no newer promotion
+                        // save can interleave between the claim check and the rollback.
+                        val authoritative = synchronized(connectLock) { _saved.value }
+                        if (authoritative != settings) {
+                            val rolledBack = if (authoritative == null) store.clear(settings.url) else store.save(authoritative)
+                            if (!rolledBack) emitEvent(R.string.settings_save_failed)
+                        }
                     }
                 } else {
                     val notify = synchronized(connectLock) {
-                        val n = _draft.value == settings && !promoteSaveFailedNotified
+                        val n = stillCurrent() && !promoteSaveFailedNotified
                         if (n) promoteSaveFailedNotified = true
                         n
                     }
@@ -242,7 +275,12 @@ class ConnectionManager private constructor(context: Context) {
         val (target, gen, needsSocket) = synchronized(connectLock) {
             val t = currentTarget() ?: return
             if (t.passwordUnreadable) return
-            if (client.connection.value.let { it is ConnectionState.Failed && it.authFailed }) return
+            if (client.connection.value.let { it is ConnectionState.Failed && it.authFailed }) {
+                // An auth failure deferred while an attempt was pending must be applied here
+                // too, not dropped: clear the pending gen and make the failure terminal.
+                if (authFailureAppliesAtPendingClear(client.connection.value, connectPendingGen, connectGeneration)) { connectPendingGen = -1; applyAuthFailureLocked() }
+                return
+            }
             connectGeneration++
             if (_draft.value == t) { draftGeneration = connectGeneration; if (socketTarget == t && client.connectionGeneration.value == socketId && client.connection.value.let { it is ConnectionState.Connecting || it is ConnectionState.Connected }) { draftSocketGen = connectGeneration; draftSocketId = socketId } }
             val needs = _draft.value == t && draftSocketGen != connectGeneration
@@ -253,7 +291,12 @@ class ConnectionManager private constructor(context: Context) {
         if (!startServiceOrRetry(gen)) return
         val conn = client.connection.value
         if ((conn !is ConnectionState.Connected && conn !is ConnectionState.Connecting) || needsSocket) connectClient(target, gen)
-        else synchronized(connectLock) { if (connectPendingGen == gen) connectPendingGen = -1 }
+        else synchronized(connectLock) {
+            if (connectPendingGen == gen) {
+                connectPendingGen = -1
+                if (authFailureAppliesAtPendingClear(client.connection.value, gen, connectGeneration)) applyAuthFailureLocked()
+            }
+        }
     }
     fun cancelDraft() {
         var reconnectTarget: ConnectionSettings? = null
@@ -299,21 +342,32 @@ class ConnectionManager private constructor(context: Context) {
     fun forget(): Job {
         _scenesLoaded.value = false
         var prevShould = false
-        var cleared = false
-        val (prevSaved, prevDraft, gen) = synchronized(storeWriteLock) {
-            val t = synchronized(connectLock) {
-                connectGeneration++; forgottenBeforeLoad = true
-                val s = _saved.value; val d = _draft.value; prevShould = _shouldBeConnected.value
-                _draft.value = null; _saved.value = null; _shouldBeConnected.value = false; serviceStartFailureNotified = false; promoteSaveFailedNotified = false
-                retryAttempt = 0; retryJob?.cancel(); retryJob = null
-                Triple(s, d, connectGeneration)
-            }
-            disconnectClient(t.third)
-            cleared = store.clear(t.second?.url)
-            t
+        // Synchronous part (fast, in-memory only): null the target and bump generation/epoch so
+        // queued writers immediately see no current target. The blocking clear runs on
+        // storeDispatcher below, never on the caller's single-lane thread.
+        val (prevSaved, prevDraft, gen) = synchronized(connectLock) {
+            connectGeneration++; forgottenBeforeLoad = true; forgetEpoch++
+            val s = _saved.value; val d = _draft.value; prevShould = _shouldBeConnected.value
+            _draft.value = null; _saved.value = null; _shouldBeConnected.value = false; serviceStartFailureNotified = false; promoteSaveFailedNotified = false
+            retryAttempt = 0; retryJob?.cancel(); retryJob = null
+            Triple(s, d, connectGeneration)
         }
-        if (!cleared) {
-            return scope.launch(storeDispatcher) {
+        disconnectClient(gen)
+        return scope.launch(storeDispatcher) {
+            var cleared = false
+            synchronized(storeWriteLock) {
+                val stillForgotten = synchronized(connectLock) { connectGeneration == gen && _saved.value == null && _draft.value == null }
+                cleared = if (stillForgotten) store.clear(prevDraft?.url) else {
+                    // A newer target was added meanwhile: drop only the forgotten servers'
+                    // scene orders, never wipe the new target's saved keys.
+                    val curUrl = synchronized(connectLock) { currentTarget()?.url }
+                    var ok = true
+                    prevSaved?.url?.takeIf { it != curUrl }?.let { ok = store.clearSceneOrder(it) && ok }
+                    prevDraft?.url?.takeIf { it != curUrl }?.let { ok = store.clearSceneOrder(it) && ok }
+                    ok
+                }
+            }
+            if (!cleared) {
                 val restoreSaved = if (prevSaved == null) synchronized(storeWriteLock) { try { store.load() } catch (e: Exception) { null } } else prevSaved
                 var restored = false
                 synchronized(connectLock) {
@@ -327,7 +381,6 @@ class ConnectionManager private constructor(context: Context) {
                 emitEvent(R.string.settings_clear_failed)
             }
         }
-        return scope.launch { }
     }
     fun setHoldMode(enabled: Boolean) {
         val seq = synchronized(connectLock) { _holdMode.value = enabled; holdWriteSeq++; holdWriteSeq }
@@ -341,8 +394,20 @@ class ConnectionManager private constructor(context: Context) {
         }
     }
     fun setHoldDelayMs(ms: Int) {
-        val seq = synchronized(connectLock) { _holdDelayMs.value = ms; holdDelayWriteSeq++; holdDelayWriteSeq }
-        storeIo {
+        val launchWriter = synchronized(connectLock) {
+            _holdDelayMs.value = ms; holdDelayWriteSeq++; holdDelayPending = ms to holdDelayWriteSeq
+            if (holdDelayWriterActive) false else { holdDelayWriterActive = true; true }
+        }
+        if (launchWriter) scope.launch(storeDispatcher) { runHoldDelayWriter() }
+    }
+    private fun runHoldDelayWriter() {
+        while (true) {
+            val pending = synchronized(connectLock) {
+                val pendingValue = holdDelayPending; holdDelayPending = null
+                if (pendingValue == null) holdDelayWriterActive = false
+                pendingValue
+            } ?: return
+            val (ms, seq) = pending
             synchronized(storeWriteLock) {
                 if (!store.saveHoldDelayMs(ms)) {
                     val restored = try { store.loadHoldDelayMs() } catch (e: Exception) { 500 }
@@ -352,22 +417,39 @@ class ConnectionManager private constructor(context: Context) {
         }
     }
     fun onSceneOrderChanged(ordered: List<String>) {
-        val (url, seq) = synchronized(connectLock) {
+        val launchWriter = synchronized(connectLock) {
             val targetUrl = currentTarget()?.url ?: return
             if (socketTarget?.url != targetUrl) return
             _storedOrder.value = ordered; _hasCustomOrder.value = ordered.isNotEmpty()
             orderWriteSeq++
-            targetUrl to orderWriteSeq
+            sceneOrderPendingUrl = targetUrl; sceneOrderPendingOrder = ordered; sceneOrderPendingSeq = orderWriteSeq; sceneOrderPendingEpoch = forgetEpoch
+            if (sceneOrderWriterActive) false else { sceneOrderWriterActive = true; true }
         }
-        storeIo {
+        if (launchWriter) scope.launch(storeDispatcher) { runSceneOrderWriter() }
+    }
+    private fun runSceneOrderWriter() {
+        while (true) {
+            val pending = synchronized(connectLock) {
+                val url = sceneOrderPendingUrl
+                if (url == null) { sceneOrderWriterActive = false; null }
+                else {
+                    val taken = Triple(url, sceneOrderPendingOrder, sceneOrderPendingSeq) to sceneOrderPendingEpoch
+                    sceneOrderPendingUrl = null; sceneOrderPendingOrder = emptyList(); sceneOrderPendingSeq = -1; sceneOrderPendingEpoch = -1
+                    taken
+                }
+            } ?: return
+            val (taken, epoch) = pending
+            val (url, ordered, seq) = taken
             synchronized(storeWriteLock) {
-                // Recheck under the lock: forget() nulls the target synchronously, so a queued
-                // save must not recreate a forgotten server's order after clear() has run.
-                val stillTarget = synchronized(connectLock) { currentTarget()?.url == url }
-                if (stillTarget && !store.saveSceneOrder(url, ordered)) {
+                // Latest-wins coalescing: a superseded snapshot (newer drag or a reset bumped
+                // the seq) is dropped and its successor written by the next loop pass; an
+                // epoch/url mismatch means the server was forgotten (and the URL possibly
+                // re-added) since capture, so the stale order must not be resurrected.
+                val valid = synchronized(connectLock) { sceneOrderWriteValid(epoch, forgetEpoch, seq, orderWriteSeq, url, currentTarget()?.url) }
+                if (valid && !store.saveSceneOrder(url, ordered)) {
                     val (order, has) = try { store.sceneOrder(url) to store.hasSceneOrder(url) } catch (e: Exception) { emptyList<String>() to false }
                     synchronized(connectLock) {
-                        if (orderWriteSeq == seq && currentTarget()?.url == url) { _storedOrder.value = order; _hasCustomOrder.value = has }
+                        if (sceneOrderWriteValid(epoch, forgetEpoch, seq, orderWriteSeq, url, currentTarget()?.url)) { _storedOrder.value = order; _hasCustomOrder.value = has }
                     }
                 }
             }
