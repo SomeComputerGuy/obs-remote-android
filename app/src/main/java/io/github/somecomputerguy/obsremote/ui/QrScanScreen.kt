@@ -47,6 +47,7 @@ fun QrScanScreen(onResult: (ConnectionSettings) -> Unit, onClose: () -> Unit, on
     val stopped = remember { AtomicBoolean(false) }
     val geometryFailures = remember { AtomicInteger(0) }
     val scanSession = remember { AtomicInteger(0) }
+    val bindGeneration = remember { AtomicInteger(0) }
     val decodeGeneration = remember { AtomicInteger(0) }
     val cameraObserver = remember { mutableStateOf<Observer<CameraState>?>(null) }
     val cameraState = remember { mutableStateOf<LiveData<CameraState>?>(null) }
@@ -91,17 +92,27 @@ fun QrScanScreen(onResult: (ConnectionSettings) -> Unit, onClose: () -> Unit, on
         if (closed.get() || handled.get() || executor.isShutdown) return
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) { if (handled.compareAndSet(false, true)) { closed.set(true); onError(true) }; return }
         val p = provider.value ?: return
+        val gen = bindGeneration.incrementAndGet()
+        cameraObserver.value?.let { cameraState.value?.removeObserver(it) }
+        cameraObserver.value = null; cameraState.value = null
         try {
             p.unbindAll()
             val cam = p.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
-            cameraObserver.value?.let { cameraState.value?.removeObserver(it) }
             val observer = Observer<CameraState> { state ->
-                if (state.error != null && !closed.get() && !stopped.get() && handled.compareAndSet(false, true)) { closed.set(true); p.unbindAll(); onError(false) }
+                if (state.error != null && bindGeneration.get() == gen && !closed.get() && !stopped.get() && handled.compareAndSet(false, true)) { closed.set(true); p.unbindAll(); onError(false) }
             }
             cameraObserver.value = observer; cameraState.value = cam.cameraInfo.cameraState
             cam.cameraInfo.cameraState.observe(owner, observer)
         }
-        catch (e: Exception) { if (handled.compareAndSet(false, true)) { closed.set(true); onError(false) } }
+        catch (e: Exception) {
+            Log.w("QrScanScreen", "camera bind failed", e)
+            if (bindGeneration.get() == gen) {
+                cameraObserver.value?.let { cameraState.value?.removeObserver(it) }
+                cameraObserver.value = null; cameraState.value = null
+                try { p.unbindAll() } catch (unbindError: Exception) { Log.w("QrScanScreen", "camera unbind failed", unbindError) }
+            }
+            if (handled.compareAndSet(false, true)) { closed.set(true); onError(false) }
+        }
     }
     DisposableEffect(executor) { onDispose { closed.set(true); cameraObserver.value?.let { cameraState.value?.removeObserver(it) }; provider.value?.unbindAll(); executor.shutdown() } }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { stopped.set(true); geometryFailures.set(0); provider.value?.unbindAll() }

@@ -37,6 +37,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -64,7 +65,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.somecomputerguy.obsremote.R
 import io.github.somecomputerguy.obsremote.data.ConnectionSettings
 import io.github.somecomputerguy.obsremote.data.ObsUrl
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+
+internal fun shouldClearCameraErrorOnResume(currentError: String?, permissionError: String): Boolean =
+    currentError == permissionError
 
 internal class QrScanUiState {
     var showScanner by mutableStateOf(false)
@@ -104,7 +110,8 @@ internal fun QrScanHost(state: QrScanUiState, onResult: (ConnectionSettings) -> 
     }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-            state.permanentlyDenied = false; state.cameraError = null
+            state.permanentlyDenied = false
+            if (shouldClearCameraErrorOnResume(state.cameraError, cameraNeeded)) state.cameraError = null
         }
     }
     if (state.showScanner) {
@@ -146,18 +153,25 @@ fun SetupScreen(viewModel: AppViewModel) {
     val passwordFocus = remember { FocusRequester() }
     val addressBringIntoView = remember { BringIntoViewRequester() }
     val scope = rememberCoroutineScope()
+    var bringIntoViewJob by remember { mutableStateOf<Job?>(null) }
     val invalidAddress = stringResource(R.string.invalid_address)
     val onConnect: () -> Unit = {
         val normalized = ObsUrl.normalize(viewModel.setupAddress.value)
         if (normalized == null) {
             addressError = invalidAddress
-            scope.launch { addressBringIntoView.bringIntoView() }
+            bringIntoViewJob?.cancel()
+            bringIntoViewJob = scope.launch {
+                try { addressBringIntoView.bringIntoView() }
+                catch (e: CancellationException) { throw e }
+                catch (e: IllegalStateException) { }
+            }
         } else { addressError = null; viewModel.connectFromSetup(normalized, viewModel.setupPassword.value) }
     }
     QrScanHost(scan) { s ->
         viewModel.setSetupAddress(s.url); viewModel.setSetupPassword(s.password); addressError = null
         viewModel.connectFromSetup(s.url, s.password)
     }
+    LaunchedEffect(scan.showScanner) { if (scan.showScanner) bringIntoViewJob?.cancel() }
     if (scan.showScanner) return
     Column(
         Modifier.fillMaxSize().systemBarsPadding().imePadding()
