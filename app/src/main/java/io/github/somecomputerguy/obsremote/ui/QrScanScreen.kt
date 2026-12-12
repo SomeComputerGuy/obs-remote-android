@@ -41,6 +41,7 @@ fun QrScanScreen(onResult: (ConnectionSettings) -> Unit, onClose: () -> Unit, on
     val handled = remember { AtomicBoolean(false) }
     val closed = remember { AtomicBoolean(false) }
     val notObsShown = remember { AtomicBoolean(false) }
+    val stopped = remember { AtomicBoolean(false) }
     val geometryFailures = remember { AtomicInteger(0) }
     var notObs by remember { mutableStateOf(false) }
     val previewView = remember(context) { PreviewView(context).apply { scaleType = PreviewView.ScaleType.FILL_CENTER } }
@@ -52,18 +53,18 @@ fun QrScanScreen(onResult: (ConnectionSettings) -> Unit, onClose: () -> Unit, on
             .setResolutionSelector(ResolutionSelector.Builder().setResolutionStrategy(ResolutionStrategy(Size(1280, 720), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER)).build()).build().also { useCase ->
                 useCase.setAnalyzer(executor) { image ->
                     try {
-                        val text = if (handled.get()) null else decodeQr(image, reader, hints)
+                        val text = if (handled.get() || closed.get() || stopped.get()) null else decodeQr(image, reader, hints)
                         geometryFailures.set(0)
                         val parsed = text?.let { ObsConnectUri.parse(it) }
                         if (text != null && parsed == null && !notObsShown.get()) main.execute {
-                            if (!closed.get()) { notObsShown.set(true); notObs = true }
+                            if (!closed.get() && !stopped.get()) { notObsShown.set(true); notObs = true }
                         }
                         if (parsed != null && !closed.get() && handled.compareAndSet(false, true)) main.execute {
-                            if (!closed.get()) { provider.value?.unbindAll(); onResult(parsed) }
+                            if (!closed.get() && !stopped.get()) { provider.value?.unbindAll(); onResult(parsed) } else if (!closed.get()) handled.set(false)
                         }
                     } catch (e: FrameGeometryException) {
                         if (!closed.get() && geometryFailures.incrementAndGet() >= 30 && handled.compareAndSet(false, true)) main.execute {
-                            if (!closed.get()) { closed.set(true); provider.value?.unbindAll(); onError(false) }
+                            if (!closed.get() && !stopped.get()) { closed.set(true); provider.value?.unbindAll(); onError(false) } else if (!closed.get()) handled.set(false)
                         }
                     } finally { image.close() }
                 }
@@ -71,21 +72,21 @@ fun QrScanScreen(onResult: (ConnectionSettings) -> Unit, onClose: () -> Unit, on
     }
     fun bindCamera() {
         if (closed.get() || handled.get() || executor.isShutdown) return
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) { closed.set(true); handled.set(true); onError(true); return }
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) { if (handled.compareAndSet(false, true)) { closed.set(true); onError(true) }; return }
         val p = provider.value ?: return
         try { p.unbindAll(); p.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis) }
-        catch (e: Exception) { closed.set(true); handled.set(true); onError(false) }
+        catch (e: Exception) { if (handled.compareAndSet(false, true)) { closed.set(true); onError(false) } }
     }
     DisposableEffect(executor) { onDispose { closed.set(true); provider.value?.unbindAll(); executor.shutdown() } }
-    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { provider.value?.unbindAll() }
-    LifecycleEventEffect(Lifecycle.Event.ON_START) { if (!closed.get() && !handled.get() && !executor.isShutdown && provider.value != null) bindCamera() }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { stopped.set(true); provider.value?.unbindAll() }
+    LifecycleEventEffect(Lifecycle.Event.ON_START) { stopped.set(false); if (!closed.get() && !handled.get() && !executor.isShutdown && provider.value != null) bindCamera() }
     LaunchedEffect(Unit) {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) { onError(true); return@LaunchedEffect }
         val p = try {
             val future = ProcessCameraProvider.getInstance(context)
             suspendCancellableCoroutine<ProcessCameraProvider> { cont ->
                 future.addListener({ try { cont.resume(future.get()) } catch (e: Exception) { if (cont.isActive) cont.resumeWithException(e) } }, main) }
-        } catch (e: kotlinx.coroutines.CancellationException) { throw e
+        } catch (e: kotlinx.coroutines.CancellationException) { if (isActive) null else throw e
         } catch (e: Exception) { null }
         if (p == null) { onError(false); return@LaunchedEffect }
         provider.value = p
@@ -102,27 +103,34 @@ fun QrScanScreen(onResult: (ConnectionSettings) -> Unit, onClose: () -> Unit, on
         Button(onClick = { closed.set(true); provider.value?.unbindAll(); onClose() }, modifier = Modifier.align(Alignment.BottomCenter).systemBarsPadding().padding(24.dp)) { Text(stringResource(R.string.cancel)) }
     }
 }
-private class FrameGeometryException : Exception()
+internal class FrameGeometryException : Exception()
 private fun decodeQr(image: ImageProxy, reader: QRCodeReader, hints: Map<DecodeHintType, Any>): String? {
     return try {
         val plane = image.planes.firstOrNull() ?: throw FrameGeometryException()
         val crop = image.cropRect ?: throw FrameGeometryException()
-        if (plane.pixelStride != 1 || plane.rowStride < crop.right || crop.left < 0 || crop.top < 0 || crop.width() <= 0 || crop.height() <= 0 || crop.right > image.width || crop.bottom > image.height) throw FrameGeometryException()
+        if (plane.pixelStride != 1) throw FrameGeometryException()
         val buffer = plane.buffer.duplicate().also { it.rewind() }
-        if (buffer.remaining() < (crop.bottom - 1) * plane.rowStride + crop.right) throw FrameGeometryException()
         val data = ByteArray(buffer.remaining()).also { buffer.get(it) }
-        val cropped = PlanarYUVLuminanceSource(data, plane.rowStride, image.height, crop.left, crop.top, crop.width(), crop.height(), false)
-        val turns = when (((image.imageInfo.rotationDegrees % 360) + 360) % 360) { 90 -> 1; 180 -> 2; 270 -> 3; else -> 0 }
-        val oriented = if (turns == 0) cropped else {
-            var d = cropped.matrix; var w = cropped.width; var h = cropped.height
-            repeat(turns) { d = rotate90(d, w, h); val t = w; w = h; h = t }
-            PlanarYUVLuminanceSource(d, w, h, 0, 0, w, h, false)
-        }
-        reader.decode(BinaryBitmap(HybridBinarizer(oriented)), hints).text
-    } catch (e: FrameGeometryException) { throw e } catch (e: OutOfMemoryError) { null } catch (e: Exception) { null }
+        val source = qrLuminanceSource(data, plane.rowStride, crop.left, crop.top, crop.width(), crop.height(), image.imageInfo.rotationDegrees)
+        reader.decode(BinaryBitmap(HybridBinarizer(source)), hints).text
+    } catch (e: FrameGeometryException) { throw e
+    } catch (e: NotFoundException) { null
+    } catch (e: Exception) { throw FrameGeometryException()
+    } catch (e: OutOfMemoryError) { throw FrameGeometryException() }
 }
-private fun rotate90(m: ByteArray, w: Int, h: Int): ByteArray {
+internal fun qrLuminanceSource(data: ByteArray, rowStride: Int, left: Int, top: Int, width: Int, height: Int, rotationDegrees: Int): PlanarYUVLuminanceSource {
+    val right = left.toLong() + width.toLong()
+    val bottom = top.toLong() + height.toLong()
+    if (rowStride <= 0 || left < 0 || top < 0 || width <= 0 || height <= 0 || right > rowStride || width.toLong() * height.toLong() > Int.MAX_VALUE || (bottom - 1) * rowStride.toLong() + right > data.size.toLong()) throw FrameGeometryException()
+    val dataHeight = maxOf(bottom.toInt(), data.size / rowStride)
+    val tight = PlanarYUVLuminanceSource(data, rowStride, dataHeight, left, top, width, height, false).matrix
+    var m = tight; var w = width; var h = height
+    val turns = (((rotationDegrees % 360) + 360) % 360) / 90
+    repeat(turns) { m = rotate90(m, w, h); val t = w; w = h; h = t }
+    return PlanarYUVLuminanceSource(m, w, h, 0, 0, w, h, false)
+}
+internal fun rotate90(m: ByteArray, w: Int, h: Int): ByteArray {
     val out = ByteArray(m.size)
-    for (y in 0 until h) for (x in 0 until w) out[(w - 1 - x) * h + y] = m[y * w + x]
+    for (y in 0 until h) for (x in 0 until w) out[x * h + (h - 1 - y)] = m[y * w + x]
     return out
 }

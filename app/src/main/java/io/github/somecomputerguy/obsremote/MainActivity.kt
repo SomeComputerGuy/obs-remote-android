@@ -54,7 +54,7 @@ class MainActivity : ComponentActivity() {
                     lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                         viewModel.snackbarEvents.collect { message ->
                             try { snackbarHostState.showSnackbar(message) }
-                            catch (e: CancellationException) { viewModel.requeueSnackbar(message); throw e }
+                            catch (e: CancellationException) { if (snackbarHostState.currentSnackbarData?.visuals?.message != message) viewModel.requeueSnackbar(message); throw e }
                         }
                     }
                 }
@@ -62,7 +62,7 @@ class MainActivity : ComponentActivity() {
                 val notificationLauncher = rememberLauncherForActivityResult(
                     ActivityResultContracts.RequestPermission(),
                 ) { granted -> if (!granted) viewModel.reportNotificationDenied() }
-                var notificationAsked by rememberSaveable { mutableStateOf(viewModel.shouldBeConnected.value) }
+                var notificationAsked by rememberSaveable { mutableStateOf(false) }
                 LaunchedEffect(shouldBeConnected) {
                     if (!shouldBeConnected) {
                         notificationAsked = false
@@ -72,7 +72,7 @@ class MainActivity : ComponentActivity() {
                             context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
                             PackageManager.PERMISSION_GRANTED
                         ) {
-                            notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            runCatching { notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }.onFailure { notificationAsked = false }
                         }
                     }
                 }
