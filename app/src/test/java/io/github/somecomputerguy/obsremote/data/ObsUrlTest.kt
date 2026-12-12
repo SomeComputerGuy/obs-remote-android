@@ -81,6 +81,8 @@ class ObsUrlTest {
         "ws://münchen.de" to "ws://xn--mnchen-3ya.de:4455",
         "ws://good.example.com;secret" to null,
         "ws://good.example.com:4455;secret" to null,
+        "ws://good.example.com；secret" to null,
+        "ws://obs；example.com:4455" to null,
     )
 
     @Test

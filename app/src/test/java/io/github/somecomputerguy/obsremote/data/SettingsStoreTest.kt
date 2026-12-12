@@ -291,4 +291,35 @@ class SettingsStoreTest {
         assertEquals("primary", store.load()?.password)
         prefs.map["pw_alias"] = 9; assertEquals("primary", store.load()?.password)
     }
+    @Test fun sceneOrderMigratesLegacyQueryKeyFromSameUrl() {
+        val prefs = FakePrefs(); val store = store(prefs)
+        prefs.map["scene_order:ws://h/ws?token=old"] = encodeSceneOrder(listOf("B", "A"))
+        assertEquals(listOf("B", "A"), store.sceneOrder("ws://h:4455/ws?token=old"))
+        assertEquals(encodeSceneOrder(listOf("B", "A")), prefs.map["scene_order:ws://h/ws"])
+        assertFalse(prefs.map.containsKey("scene_order:ws://h/ws?token=old"))
+        assertTrue(store.hasSceneOrder("ws://h:4455/ws?token=whatever"))
+    }
+    @Test fun sceneOrderMigratesLegacyKeyAfterTokenRotation() {
+        val prefs = FakePrefs(); val store = store(prefs)
+        prefs.map["scene_order:ws://h/ws?token=old"] = encodeSceneOrder(listOf("C"))
+        assertTrue(store.hasSceneOrder("ws://h:4455/ws?token=new"))
+        assertEquals(listOf("C"), store.sceneOrder("ws://h:4455/ws?token=new"))
+        assertEquals(encodeSceneOrder(listOf("C")), prefs.map["scene_order:ws://h/ws"])
+        assertFalse(prefs.map.containsKey("scene_order:ws://h/ws?token=old"))
+    }
+    @Test fun sceneOrderSaveWithQueryUrlIsSecretFreeAndClearRemovesLegacyVariants() {
+        val prefs = FakePrefs(); val store = store(prefs)
+        assertTrue(store.saveSceneOrder("ws://h:4455/ws?token=abc", listOf("B", "A")))
+        assertTrue(prefs.map.keys.none { it.contains("token") || it.contains("abc") })
+        assertEquals(listOf("B", "A"), store.sceneOrder("ws://h:4455/ws?token=rotated"))
+        assertEquals(listOf("B", "A"), store.sceneOrder("ws://h:4455/ws"))
+        prefs.map["scene_order:ws://h/ws?token=legacy"] = encodeSceneOrder(listOf("L"))
+        assertTrue(store.clearSceneOrder("ws://h:4455/ws?token=whatever"))
+        assertFalse(store.hasSceneOrder("ws://h:4455/ws"))
+        assertTrue(prefs.map.keys.none { it.startsWith("scene_order:") })
+        prefs.map["scene_order:ws://h/ws?token=legacy2"] = encodeSceneOrder(listOf("L2"))
+        assertTrue(store.save(ConnectionSettings("ws://h:4455/ws?token=t1", "pw")))
+        assertTrue(store.clear())
+        assertTrue(prefs.map.keys.none { it.startsWith("scene_order:") })
+    }
 }
