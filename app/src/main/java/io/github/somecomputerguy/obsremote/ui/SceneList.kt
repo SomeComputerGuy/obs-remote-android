@@ -198,7 +198,7 @@ fun SceneList(
                                                 if (change == null || !change.pressed) break
                                                 continue
                                             }
-                                            if (listState.isScrollInProgress) break
+                                            if (listState.isScrollInProgress || draggingName != null) break
                                             val elapsedBeforeWait =
                                                 (SystemClock.uptimeMillis() - startMs).coerceAtLeast(0L)
                                             val remaining = HOLD_MS - elapsedBeforeWait
@@ -210,7 +210,7 @@ fun SceneList(
                                                 awaitPointerEvent()
                                             }
                                             if (event == null) {
-                                                if (listState.isScrollInProgress) break
+                                                if (listState.isScrollInProgress || draggingName != null) break
                                                 val elapsed = SystemClock.uptimeMillis() - startMs
                                                 if (elapsed >= HOLD_MS) {
                                                     commit()
@@ -226,12 +226,12 @@ fun SceneList(
                                             if (event.changes.any { it.id != down.id && it.pressed }) break
                                             val elapsed = change.uptimeMillis - startMs
                                             if (!change.pressed) {
-                                                if (elapsed >= HOLD_MS && !listState.isScrollInProgress) commit()
+                                                if (elapsed >= HOLD_MS && !listState.isScrollInProgress && draggingName == null) commit()
                                                 break
                                             }
                                             if ((change.position - startPos).getDistance() > slopLimit) break
                                             if (elapsed >= HOLD_MS) {
-                                                if (listState.isScrollInProgress) break
+                                                if (listState.isScrollInProgress || draggingName != null) break
                                                 commit()
                                             } else {
                                                 holdProgress = (elapsed.toFloat() / HOLD_MS).coerceIn(0f, 1f)
