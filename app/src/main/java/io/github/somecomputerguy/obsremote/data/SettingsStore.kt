@@ -18,8 +18,8 @@ class SettingsStore(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
     fun load(): ConnectionSettings? {
+        val url = prefs.getString(KEY_URL, null) ?: return null
         return try {
-            val url = prefs.getString(KEY_URL, null) ?: return null
             val ivText = prefs.getString(KEY_PW_IV, null)
             val ctText = prefs.getString(KEY_PW_CT, null)
             if (ivText == null && ctText == null) {
@@ -43,7 +43,7 @@ class SettingsStore(context: Context) {
                 }
             }
         } catch (e: Exception) {
-            null
+            ConnectionSettings(url, "", passwordUnreadable = true)
         }
     }
 
@@ -54,28 +54,27 @@ class SettingsStore(context: Context) {
                 editor.remove(KEY_PW_IV).remove(KEY_PW_CT).remove(KEY_PW_ALIAS).commit()
             } else {
                 val currentAlias = prefs.getString(KEY_PW_ALIAS, ALIAS)?.takeIf { it == ALIAS || it == ALIAS_ALT } ?: ALIAS
-                val result: Pair<String, Pair<String, String>> = try {
-                    currentAlias to encrypt(settings.password, currentAlias)
+                var result: Pair<String, Pair<String, String>>? = null
+                try {
+                    result = currentAlias to encrypt(settings.password, currentAlias)
                 } catch (e: Exception) {
                     if (!isBadKey(e)) return false
                     val newAlias = if (currentAlias == ALIAS) ALIAS_ALT else ALIAS
-                    try {
-                        keyStore().deleteEntry(newAlias)
-                    } catch (e: Exception) {
-                        // No entry to remove; getOrCreateKey below creates a fresh one.
-                    }
-                    try {
+                    result = try {
                         newAlias to encrypt(settings.password, newAlias)
                     } catch (e: Exception) {
-                        return false
+                        if (!isBadKey(e)) return false
+                        try { keyStore().deleteEntry(newAlias) } catch (e: Exception) { return false }
+                        try { newAlias to encrypt(settings.password, newAlias) } catch (e: Exception) { return false }
                     }
                 }
+                val finalResult = result ?: return false
                 val committed = editor
-                    .putString(KEY_PW_ALIAS, result.first)
-                    .putString(KEY_PW_IV, result.second.first)
-                    .putString(KEY_PW_CT, result.second.second)
+                    .putString(KEY_PW_ALIAS, finalResult.first)
+                    .putString(KEY_PW_IV, finalResult.second.first)
+                    .putString(KEY_PW_CT, finalResult.second.second)
                     .commit()
-                if (committed && result.first != currentAlias) {
+                if (committed && finalResult.first != currentAlias) {
                     try {
                         keyStore().deleteEntry(currentAlias)
                     } catch (e: Exception) {
@@ -96,12 +95,9 @@ class SettingsStore(context: Context) {
             false
         }
         if (committed) {
-            try {
-                keyStore().deleteEntry(ALIAS)
-                keyStore().deleteEntry(ALIAS_ALT)
-            } catch (e: Exception) {
-                // Best effort: preferences are gone, a leftover key is harmless.
-            }
+            // Best effort per key: preferences are gone, a leftover key is harmless.
+            try { keyStore().deleteEntry(ALIAS) } catch (e: Exception) { }
+            try { keyStore().deleteEntry(ALIAS_ALT) } catch (e: Exception) { }
         }
         return committed
     }
