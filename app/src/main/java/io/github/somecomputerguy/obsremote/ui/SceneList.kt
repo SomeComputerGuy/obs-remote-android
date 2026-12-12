@@ -50,7 +50,6 @@ import androidx.compose.ui.zIndex
 import io.github.somecomputerguy.obsremote.R
 import kotlinx.coroutines.withTimeoutOrNull
 
-private const val HOLD_MS = 750L
 private const val HOLD_TICK_MS = 16L
 
 internal fun moveScene(list: List<String>, from: Int, to: Int): List<String> {
@@ -73,6 +72,7 @@ fun SceneList(
     onOrderChanged: (List<String>) -> Unit,
     modifier: Modifier = Modifier,
     emptyText: String = "",
+    holdDelayMs: Int = 500,
 ) {
     if (scenes.isEmpty()) {
         Box(modifier, contentAlignment = Alignment.Center) {
@@ -95,8 +95,10 @@ fun SceneList(
 
     LazyColumn(state = listState, modifier = modifier) {
         item {
+            val holdHintText = stringResource(R.string.scene_list_hold_hint)
+            val tapHintText = stringResource(R.string.scene_list_tap_hint)
             Text(
-                stringResource(R.string.scene_list_hold_hint),
+                if (holdDelayMs > 0) holdHintText else tapHintText,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
@@ -107,6 +109,7 @@ fun SceneList(
             val isDragging = draggingName == name
             val liveText = stringResource(R.string.live)
             val holdHint = stringResource(R.string.scene_hold_hint)
+            val tapHint = stringResource(R.string.scene_list_tap_hint)
             val notConnectedText = stringResource(R.string.not_connected)
             val switchLabel = stringResource(R.string.scene_switch_action)
             val moveUpLabel = stringResource(R.string.scene_move_up)
@@ -179,8 +182,9 @@ fun SceneList(
                         Modifier
                             .weight(1f)
                             .fillMaxHeight()
-                            .pointerInput(name, enabled, isProgram) {
+                            .pointerInput(name, enabled, isProgram, holdDelayMs) {
                                 if (!enabled || isProgram) return@pointerInput
+                                val holdMs = holdDelayMs.toLong().coerceIn(0L, 1000L)
                                 val slopLimit = viewConfiguration.touchSlop
                                 awaitEachGesture {
                                     val down = awaitPointerEvent().changes.firstOrNull()
@@ -205,10 +209,28 @@ fun SceneList(
                                                 if (change == null || !change.pressed) break
                                                 continue
                                             }
+                                            if (holdMs == 0L) {
+                                                val tapEvent = awaitPointerEvent()
+                                                val tapChange = tapEvent.changes.firstOrNull { it.id == down.id }
+                                                    ?: tapEvent.changes.firstOrNull()
+                                                    ?: break
+                                                if (tapEvent.changes.any { it.id != down.id && it.pressed }) break
+                                                if (!tapChange.pressed) {
+                                                    if ((tapChange.position - startPos).getDistance() <= slopLimit &&
+                                                        !listState.isScrollInProgress && draggingName == null
+                                                    ) {
+                                                        committed = true
+                                                        latestOnSceneClick(name)
+                                                    }
+                                                    break
+                                                }
+                                                if ((tapChange.position - startPos).getDistance() > slopLimit) break
+                                                continue
+                                            }
                                             if (listState.isScrollInProgress || draggingName != null) break
                                             val elapsedBeforeWait =
                                                 (SystemClock.uptimeMillis() - startMs).coerceAtLeast(0L)
-                                            val remaining = HOLD_MS - elapsedBeforeWait
+                                            val remaining = holdMs - elapsedBeforeWait
                                             if (remaining <= 0L) {
                                                 commit()
                                                 continue
@@ -219,11 +241,11 @@ fun SceneList(
                                             if (event == null) {
                                                 if (listState.isScrollInProgress || draggingName != null) break
                                                 val elapsed = SystemClock.uptimeMillis() - startMs
-                                                if (elapsed >= HOLD_MS) {
+                                                if (elapsed >= holdMs) {
                                                     commit()
                                                 } else {
                                                     holdProgress =
-                                                        (elapsed.toFloat() / HOLD_MS).coerceIn(0f, 1f)
+                                                        (elapsed.toFloat() / holdMs).coerceIn(0f, 1f)
                                                 }
                                                 continue
                                             }
@@ -233,15 +255,15 @@ fun SceneList(
                                             if (event.changes.any { it.id != down.id && it.pressed }) break
                                             val elapsed = change.uptimeMillis - startMs
                                             if (!change.pressed) {
-                                                if (elapsed >= HOLD_MS && !listState.isScrollInProgress && draggingName == null) commit()
+                                                if (elapsed >= holdMs && !listState.isScrollInProgress && draggingName == null) commit()
                                                 break
                                             }
                                             if ((change.position - startPos).getDistance() > slopLimit) break
-                                            if (elapsed >= HOLD_MS) {
+                                            if (elapsed >= holdMs) {
                                                 if (listState.isScrollInProgress || draggingName != null) break
                                                 commit()
                                             } else {
-                                                holdProgress = (elapsed.toFloat() / HOLD_MS).coerceIn(0f, 1f)
+                                                holdProgress = (elapsed.toFloat() / holdMs).coerceIn(0f, 1f)
                                             }
                                         }
                                     } finally {
@@ -256,7 +278,7 @@ fun SceneList(
                                     stateDescription = liveText
                                     customActions = accessibilityActions
                                 } else {
-                                    stateDescription = if (enabled) holdHint else notConnectedText
+                                    stateDescription = if (enabled) (if (holdDelayMs > 0) holdHint else tapHint) else notConnectedText
                                     customActions = accessibilityActions
                                 }
                             },

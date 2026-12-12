@@ -120,6 +120,23 @@ class SettingsStoreTest {
         prefs.map["hold_mode_enabled"] = "garbage"; assertTrue(store.loadHoldMode())
         prefs.map["hold_mode_enabled"] = 1; assertTrue(store.loadHoldMode())
     }
+    @Test fun parseHoldDelayMsCases() {
+        assertNull(parseHoldDelayMs("")); assertNull(parseHoldDelayMs("   ")); assertNull(parseHoldDelayMs("-1"))
+        assertNull(parseHoldDelayMs("1001")); assertNull(parseHoldDelayMs("abc")); assertNull(parseHoldDelayMs("12a"))
+        assertNull(parseHoldDelayMs("99999999999999999999")); assertNull(parseHoldDelayMs("+5")); assertNull(parseHoldDelayMs("1.5"))
+        assertEquals(0, parseHoldDelayMs("0")); assertEquals(500, parseHoldDelayMs("500")); assertEquals(1000, parseHoldDelayMs("1000"))
+        assertEquals(250, parseHoldDelayMs(" 250 ")); assertEquals(7, parseHoldDelayMs("007"))
+    }
+    @Test fun holdDelayDefault500RoundTripCorruptAndRollback() {
+        val prefs = FakePrefs(); val store = store(prefs)
+        assertEquals(500, store.loadHoldDelayMs())
+        assertTrue(store.saveHoldDelayMs(0)); assertEquals(0, store.loadHoldDelayMs()); assertEquals("0", prefs.map["hold_delay_ms"])
+        assertTrue(store.saveHoldDelayMs(1000)); assertEquals(1000, store.loadHoldDelayMs())
+        prefs.commits += listOf(false, true); assertFalse(store.saveHoldDelayMs(250)); assertEquals(1000, store.loadHoldDelayMs())
+        prefs.map["hold_delay_ms"] = "garbage"; assertEquals(500, store.loadHoldDelayMs())
+        prefs.map["hold_delay_ms"] = "1001"; assertEquals(500, store.loadHoldDelayMs())
+        prefs.map["hold_delay_ms"] = 1; assertEquals(500, store.loadHoldDelayMs())
+    }
     @Test fun sceneOrderToleratesNonStringStoredValue() {
         val prefs = FakePrefs(); val store = store(prefs); prefs.map["scene_order:ws://h"] = 42
         assertEquals(emptyList<String>(), store.sceneOrder("ws://h:4455")); assertFalse(store.hasSceneOrder("ws://h:4455"))

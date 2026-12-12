@@ -56,6 +56,7 @@ fun MainScreen(viewModel: AppViewModel) {
     val sceneState by viewModel.scenes.collectAsStateWithLifecycle()
     val displaySceneState by viewModel.displayScenes.collectAsStateWithLifecycle()
     val holdMode by viewModel.holdMode.collectAsStateWithLifecycle()
+    val holdDelayMs by viewModel.holdDelayMs.collectAsStateWithLifecycle()
     val saved by viewModel.savedSettings.collectAsStateWithLifecycle()
     val draft by viewModel.draft.collectAsStateWithLifecycle()
     val shouldBeConnected by viewModel.shouldBeConnected.collectAsStateWithLifecycle()
@@ -182,6 +183,7 @@ fun MainScreen(viewModel: AppViewModel) {
                             onOrderChanged = viewModel::onSceneOrderChanged,
                             modifier = mod,
                             emptyText = emptyText,
+                            holdDelayMs = holdDelayMs,
                         )
                     } else {
                         SceneGrid(sceneState.scenes, sceneState.programScene, connection is ConnectionState.Connected, viewModel::setProgramScene, gridState, mod, emptyText)

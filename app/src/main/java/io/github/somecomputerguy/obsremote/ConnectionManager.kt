@@ -80,6 +80,8 @@ class ConnectionManager private constructor(context: Context) {
     val hasCustomOrder: StateFlow<Boolean> = _hasCustomOrder.asStateFlow()
     private val _holdMode = MutableStateFlow(true)
     val holdMode: StateFlow<Boolean> = _holdMode.asStateFlow()
+    private val _holdDelayMs = MutableStateFlow(500)
+    val holdDelayMs: StateFlow<Int> = _holdDelayMs.asStateFlow()
     val displayScenes: StateFlow<SceneState> =
         combine(client.scenes, _storedOrder, _holdMode) { s, ord, hm ->
             if (hm) s.copy(scenes = mergeSceneOrder(ord, s.scenes)) else s
@@ -102,10 +104,12 @@ class ConnectionManager private constructor(context: Context) {
     // Same discipline for hold-mode writes: a stale write-failure resync must not flip back
     // a newer toggle the user made while this write was still queued.
     private var holdWriteSeq = 0
+    private var holdDelayWriteSeq = 0
     init {
         scope.launch(storeDispatcher) {
             val loaded = try { store.load() } catch (e: Exception) { emitEvent("Couldn't read the saved connection settings. Enter the server again."); null }
             val hold = try { store.loadHoldMode() } catch (e: Exception) { true }
+            val holdDelay = try { store.loadHoldDelayMs() } catch (e: Exception) { 500 }
             val (initOrder, initHas) = if (loaded != null) {
                 try { store.sceneOrder(loaded.url) to store.hasSceneOrder(loaded.url) } catch (e: Exception) { emptyList<String>() to false }
             } else emptyList<String>() to false
@@ -114,6 +118,7 @@ class ConnectionManager private constructor(context: Context) {
                 if (applied) _saved.value = loaded
                 if (applied && loaded != null) { _storedOrder.value = initOrder; _hasCustomOrder.value = initHas }
                 _settingsLoaded.value = true; _holdMode.value = hold
+                if (holdDelayWriteSeq == 0) _holdDelayMs.value = holdDelay
             }
         }
         // Reload the per-server scene order whenever the target (draft ?: saved) changes.
@@ -333,6 +338,17 @@ class ConnectionManager private constructor(context: Context) {
                 if (!store.saveHoldMode(enabled)) {
                     val restored = store.loadHoldMode()
                     synchronized(connectLock) { if (holdWriteSeq == seq) _holdMode.value = restored }
+                }
+            }
+        }
+    }
+    fun setHoldDelayMs(ms: Int) {
+        val seq = synchronized(connectLock) { _holdDelayMs.value = ms; holdDelayWriteSeq++; holdDelayWriteSeq }
+        storeIo {
+            synchronized(storeWriteLock) {
+                if (!store.saveHoldDelayMs(ms)) {
+                    val restored = try { store.loadHoldDelayMs() } catch (e: Exception) { 500 }
+                    synchronized(connectLock) { if (holdDelayWriteSeq == seq) _holdDelayMs.value = restored }
                 }
             }
         }
