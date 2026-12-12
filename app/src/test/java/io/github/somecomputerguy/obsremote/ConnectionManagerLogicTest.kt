@@ -1,6 +1,9 @@
 package io.github.somecomputerguy.obsremote
+import io.github.somecomputerguy.obsremote.data.ConnectionSettings
 import io.github.somecomputerguy.obsremote.obs.ConnectionState
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 class ConnectionManagerLogicTest {
     @Test fun backoffSequence() {
@@ -15,5 +18,15 @@ class ConnectionManagerLogicTest {
     @Test fun hostExtraction() {
         assertEquals("192.168.1.10", hostOfUrl("ws://192.168.1.10:4455"))
         assertEquals("obs.local", hostOfUrl("wss://obs.local"))
+    }
+    @Test fun retryStillValidRejectsAbandonedDraft() {
+        val draft = ConnectionSettings("ws://b:4455", "pw")
+        val saved = ConnectionSettings("ws://a:4455", "pw")
+        assertFalse(retryStillValid(1, 2, draft, saved))
+        assertFalse(retryStillValid(1, 1, draft, saved))
+        assertFalse(retryStillValid(1, 1, draft, null))
+        assertFalse(retryStillValid(1, 1, null, null))
+        assertTrue(retryStillValid(1, 1, saved, saved))
+        assertTrue(retryStillValid(1, 1, draft, draft))
     }
 }

@@ -107,7 +107,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun cancelSetup() {
         _authError.value = null
-        manager.clearDraft()
+        manager.cancelDraft()
         val target = manager.savedSettings.value
         if (target == null) {
             _screen.value = UiScreen.Setup
@@ -119,7 +119,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         _screen.value = UiScreen.Main
-        manager.resumeSavedConnection()
         startPreviewLoop()
     }
 
