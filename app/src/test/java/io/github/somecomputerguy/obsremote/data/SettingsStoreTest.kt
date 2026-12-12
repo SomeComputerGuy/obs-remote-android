@@ -80,9 +80,9 @@ class SettingsStoreTest {
         assertTrue(store.save(ConnectionSettings("ws://h:4455", "pw"))); cipher.deleteFailures["obsr_password"] = 99
         assertFalse(store.save(ConnectionSettings("ws://h:4455", ""))); assertEquals("pw", store.load()?.password)
     }
-    @Test fun clearAndRotationReportKeyDeleteFailure() {
+    @Test fun clearIgnoresKeyDeleteFailureAfterWipeButRotationFailureRollsBackSave() {
         val prefs = FakePrefs(); val cipher = FakeCipher(); val store = store(prefs, cipher)
-        assertTrue(store.save(ConnectionSettings("ws://h:4455", "pw"))); cipher.deleteFailures["obsr_password_2"] = 99; assertFalse(store.clear())
+        assertTrue(store.save(ConnectionSettings("ws://h:4455", "pw"))); cipher.deleteFailures["obsr_password_2"] = 99; assertTrue(store.clear()); assertNull(store.load()); assertTrue(prefs.map.isEmpty()); assertEquals(listOf("obsr_password"), cipher.deleted)
         val prefs2 = FakePrefs(); val cipher2 = FakeCipher(mutableSetOf("obsr_password")); val store2 = store(prefs2, cipher2)
         cipher2.deleteFailures["obsr_password"] = 99; assertFalse(store2.save(ConnectionSettings("ws://h:4455", "pw"))); assertNull(store2.load())
     }
