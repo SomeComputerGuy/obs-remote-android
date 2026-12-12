@@ -29,7 +29,7 @@ import io.github.somecomputerguy.obsremote.R
 import io.github.somecomputerguy.obsremote.data.*
 import kotlinx.coroutines.*
 import java.util.concurrent.*
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.*
 import kotlin.coroutines.*
 @Composable
 fun QrScanScreen(onResult: (ConnectionSettings) -> Unit, onClose: () -> Unit, onError: (Boolean) -> Unit = { onClose() }) {
@@ -41,17 +41,19 @@ fun QrScanScreen(onResult: (ConnectionSettings) -> Unit, onClose: () -> Unit, on
     val handled = remember { AtomicBoolean(false) }
     val closed = remember { AtomicBoolean(false) }
     val notObsShown = remember { AtomicBoolean(false) }
+    val geometryFailures = remember { AtomicInteger(0) }
     var notObs by remember { mutableStateOf(false) }
     val previewView = remember(context) { PreviewView(context).apply { scaleType = PreviewView.ScaleType.FILL_CENTER } }
     val preview = remember(previewView) { Preview.Builder().build().also { it.setSurfaceProvider(previewView.surfaceProvider) } }
     val analysis = remember(executor) {
         val reader = QRCodeReader()
-        val hints = mapOf<DecodeHintType, Any>(DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE))
+        val hints = mapOf<DecodeHintType, Any>(DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE), DecodeHintType.TRY_HARDER to true)
         ImageAnalysis.Builder().setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
             .setResolutionSelector(ResolutionSelector.Builder().setResolutionStrategy(ResolutionStrategy(Size(1280, 720), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER)).build()).build().also { useCase ->
                 useCase.setAnalyzer(executor) { image ->
                     try {
                         val text = if (handled.get()) null else decodeQr(image, reader, hints)
+                        geometryFailures.set(0)
                         val parsed = text?.let { ObsConnectUri.parse(it) }
                         if (text != null && parsed == null && !notObsShown.get()) main.execute {
                             if (!closed.get()) { notObsShown.set(true); notObs = true }
@@ -59,18 +61,24 @@ fun QrScanScreen(onResult: (ConnectionSettings) -> Unit, onClose: () -> Unit, on
                         if (parsed != null && !closed.get() && handled.compareAndSet(false, true)) main.execute {
                             if (!closed.get()) { provider.value?.unbindAll(); onResult(parsed) }
                         }
+                    } catch (e: FrameGeometryException) {
+                        if (!closed.get() && geometryFailures.incrementAndGet() >= 30 && handled.compareAndSet(false, true)) main.execute {
+                            if (!closed.get()) { closed.set(true); provider.value?.unbindAll(); onError(false) }
+                        }
                     } finally { image.close() }
                 }
             }
     }
     fun bindCamera() {
+        if (closed.get() || handled.get() || executor.isShutdown) return
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) { closed.set(true); handled.set(true); onError(true); return }
         val p = provider.value ?: return
         try { p.unbindAll(); p.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis) }
-        catch (e: Exception) { onError(false) }
+        catch (e: Exception) { closed.set(true); handled.set(true); onError(false) }
     }
     DisposableEffect(executor) { onDispose { closed.set(true); provider.value?.unbindAll(); executor.shutdown() } }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { provider.value?.unbindAll() }
-    LifecycleEventEffect(Lifecycle.Event.ON_START) { if (provider.value != null) bindCamera() }
+    LifecycleEventEffect(Lifecycle.Event.ON_START) { if (!closed.get() && !handled.get() && !executor.isShutdown && provider.value != null) bindCamera() }
     LaunchedEffect(Unit) {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) { onError(true); return@LaunchedEffect }
         val p = try {
@@ -94,11 +102,27 @@ fun QrScanScreen(onResult: (ConnectionSettings) -> Unit, onClose: () -> Unit, on
         Button(onClick = { closed.set(true); provider.value?.unbindAll(); onClose() }, modifier = Modifier.align(Alignment.BottomCenter).systemBarsPadding().padding(24.dp)) { Text(stringResource(R.string.cancel)) }
     }
 }
+private class FrameGeometryException : Exception()
 private fun decodeQr(image: ImageProxy, reader: QRCodeReader, hints: Map<DecodeHintType, Any>): String? {
     return try {
-        val plane = image.planes[0]
-        val data = ByteArray(plane.buffer.remaining()).also { plane.buffer.get(it) }
-        val source = PlanarYUVLuminanceSource(data, plane.rowStride, image.height, 0, 0, image.width, image.height, false)
-        reader.decode(BinaryBitmap(HybridBinarizer(source)), hints).text
-    } catch (e: Exception) { null }
+        val plane = image.planes.firstOrNull() ?: throw FrameGeometryException()
+        val crop = image.cropRect ?: throw FrameGeometryException()
+        if (plane.pixelStride != 1 || plane.rowStride < crop.right || crop.left < 0 || crop.top < 0 || crop.width() <= 0 || crop.height() <= 0 || crop.right > image.width || crop.bottom > image.height) throw FrameGeometryException()
+        val buffer = plane.buffer.duplicate().also { it.rewind() }
+        if (buffer.remaining() < (crop.bottom - 1) * plane.rowStride + crop.right) throw FrameGeometryException()
+        val data = ByteArray(buffer.remaining()).also { buffer.get(it) }
+        val cropped = PlanarYUVLuminanceSource(data, plane.rowStride, image.height, crop.left, crop.top, crop.width(), crop.height(), false)
+        val turns = when (((image.imageInfo.rotationDegrees % 360) + 360) % 360) { 90 -> 1; 180 -> 2; 270 -> 3; else -> 0 }
+        val oriented = if (turns == 0) cropped else {
+            var d = cropped.matrix; var w = cropped.width; var h = cropped.height
+            repeat(turns) { d = rotate90(d, w, h); val t = w; w = h; h = t }
+            PlanarYUVLuminanceSource(d, w, h, 0, 0, w, h, false)
+        }
+        reader.decode(BinaryBitmap(HybridBinarizer(oriented)), hints).text
+    } catch (e: FrameGeometryException) { throw e } catch (e: OutOfMemoryError) { null } catch (e: Exception) { null }
+}
+private fun rotate90(m: ByteArray, w: Int, h: Int): ByteArray {
+    val out = ByteArray(m.size)
+    for (y in 0 until h) for (x in 0 until w) out[(w - 1 - x) * h + y] = m[y * w + x]
+    return out
 }
