@@ -1,6 +1,10 @@
 package io.github.somecomputerguy.obsremote.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -26,12 +30,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.somecomputerguy.obsremote.R
 import io.github.somecomputerguy.obsremote.data.ObsUrl
@@ -48,6 +54,17 @@ fun SetupScreen(viewModel: AppViewModel) {
     var showPassword by remember { mutableStateOf(false) }
     var addressError by rememberSaveable(initial?.url, initial?.password) { mutableStateOf<String?>(null) }
     var showForgetConfirm by remember { mutableStateOf(false) }
+    var showScanner by remember { mutableStateOf(false) }
+    var cameraError by rememberSaveable { mutableStateOf<String?>(null) }
+    val cameraNeeded = stringResource(R.string.camera_permission_needed)
+    val context = LocalContext.current
+    val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) { cameraError = null; showScanner = true } else cameraError = cameraNeeded
+    }
+    val onScan = {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) showScanner = true
+        else cameraLauncher.launch(Manifest.permission.CAMERA)
+    }
     val invalidAddress = stringResource(R.string.invalid_address)
     val onConnect = {
         val normalized = ObsUrl.normalize(address)
@@ -74,6 +91,10 @@ fun SetupScreen(viewModel: AppViewModel) {
             supportingText = { addressError?.let { Text(it) } },
             modifier = Modifier.fillMaxWidth(),
         )
+        OutlinedButton(onClick = onScan, modifier = Modifier.fillMaxWidth().padding(top = 12.dp).heightIn(min = 48.dp)) {
+            Text(stringResource(R.string.scan_qr_code))
+        }
+        cameraError?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 8.dp)) }
         OutlinedTextField(
             value = password,
             onValueChange = { password = it; viewModel.clearAuthError() },
@@ -126,4 +147,8 @@ fun SetupScreen(viewModel: AppViewModel) {
             },
         )
     }
+    if (showScanner) QrScanScreen(
+        onResult = { s -> showScanner = false; address = s.url; password = s.password; addressError = null; viewModel.connectFromSetup(s.url, s.password) },
+        onClose = { showScanner = false },
+    )
 }

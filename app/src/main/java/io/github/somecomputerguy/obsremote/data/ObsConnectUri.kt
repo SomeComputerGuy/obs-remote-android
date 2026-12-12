@@ -1,0 +1,51 @@
+package io.github.somecomputerguy.obsremote.data
+import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.nio.charset.*
+object ObsConnectUri {
+    fun parse(text: String): ConnectionSettings? {
+        val t = text.trim()
+        if (t.isEmpty() || t.any { it.isWhitespace() || it.isISOControl() }) return null
+        val sep = t.indexOf("://")
+        if (sep <= 0 || !t.substring(0, sep).equals("obsws", ignoreCase = true)) return null
+        val rest = t.substring(sep + 3)
+        if (rest.isEmpty() || '?' in rest || '#' in rest) return null
+        val slash = rest.indexOf('/')
+        val authority = if (slash >= 0) rest.substring(0, slash) else rest
+        val path = if (slash >= 0) rest.substring(slash + 1) else null
+        if (authority.isEmpty() || '@' in authority || (path != null && '/' in path)) return null
+        val portText = if (authority.startsWith("[")) {
+            val close = authority.indexOf(']')
+            if (close < 0 || !authority.substring(close + 1).startsWith(":")) return null
+            authority.substring(close + 2)
+        } else {
+            if (authority.count { it == ':' } != 1) return null
+            val host = authority.substringBefore(':')
+            if (host.isEmpty() || '[' in host || ']' in host) return null
+            authority.substringAfter(':')
+        }
+        val port = portText.takeIf { it.isNotEmpty() && it.all(Char::isDigit) }?.toIntOrNull() ?: return null
+        if (port !in 1..65535) return null
+        val url = ObsUrl.normalize("ws://$authority") ?: return null
+        val password = if (path.isNullOrEmpty()) "" else percentDecode(path) ?: return null
+        return ConnectionSettings(url = url, password = password)
+    }
+    private fun percentDecode(s: String): String? {
+        val out = ByteArrayOutputStream(s.length)
+        var i = 0
+        while (i < s.length) {
+            val c = s[i]
+            if (c == '%') {
+                if (i + 2 >= s.length) return null
+                val hi = s[i + 1].digitToIntOrNull(16) ?: return null
+                val lo = s[i + 2].digitToIntOrNull(16) ?: return null
+                out.write(hi * 16 + lo); i += 3
+            } else {
+                val cp = s.codePointAt(i)
+                out.write(String(Character.toChars(cp)).toByteArray(StandardCharsets.UTF_8))
+                i += Character.charCount(cp)
+            }
+        }
+        return try { StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(out.toByteArray())).toString() } catch (e: Exception) { null }
+    }
+}

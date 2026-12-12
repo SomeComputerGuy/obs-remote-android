@@ -13,7 +13,7 @@ Download the APK from GitHub Releases and install it on your phone.
 In OBS, enable **Tools > WebSocket Server Settings** and note the port and
 password. On first launch the app asks for the server address (e.g.
 `192.168.1.10:4455` or `wss://host`) and password; you can change them later
-in Settings. While connected, a foreground service keeps the connection open
+in Settings, or tap **Scan QR code** and scan the code from **Show Connect Info** in that dialog. While connected, a foreground service keeps the connection open
 in the background with a persistent notification.
 
 ## Build
