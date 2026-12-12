@@ -22,7 +22,7 @@ require(obsrVersionCode >= 1) { "obsr.version must be > 0.0.0 so versionCode >= 
 
 android {
     namespace = "io.github.somecomputerguy.obsremote"
-    compileSdk = 36
+    compileSdk = 35
 
     defaultConfig {
         applicationId = "io.github.somecomputerguy.obsremote"
