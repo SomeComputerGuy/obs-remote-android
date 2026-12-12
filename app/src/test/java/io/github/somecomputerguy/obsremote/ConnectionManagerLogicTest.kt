@@ -72,6 +72,14 @@ class ConnectionManagerLogicTest {
         assertTrue(retryStillValid(1, 1, saved, saved))
         assertTrue(retryStillValid(1, 1, draft, draft))
     }
+    @Test fun promotionSaveStaleWhenSupersededOrForgotten() {
+        val settings = ConnectionSettings("ws://a:4455", "pw")
+        val other = ConnectionSettings("ws://b:4455", "pw")
+        assertFalse(promotionSaveStale(1, 1, settings, settings))
+        assertTrue(promotionSaveStale(1, 2, settings, settings))
+        assertTrue(promotionSaveStale(1, 1, null, settings))
+        assertTrue(promotionSaveStale(1, 1, other, settings))
+    }
     @Test fun screenshotSampleSizeDownsamplesToRequestedWidth() {
         assertEquals(1, screenshotSampleSize(640, 360, 640))
         assertEquals(2, screenshotSampleSize(1_920, 1_080, 640))
