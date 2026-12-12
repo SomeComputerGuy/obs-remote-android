@@ -348,8 +348,8 @@ class ObsClient(
             val scenesArr = data.optJSONArray("scenes") ?: throw ObsRequestException(-1, "Missing scenes in scene list response")
             val programRaw = if (data.isNull("currentProgramSceneName")) null
                 else data.optString("currentProgramSceneName").ifEmpty { null }
-            val program = programRaw?.let { sanitizeSceneName(it).ifEmpty { null } }
             val (sceneNames, rawMap) = parseSceneNames(scenesArr)
+            val program = programRaw?.let { uniqueDisplayName(it, rawMap) }
             val snapshot = SceneState(sceneNames, program)
             val rawWithProgram = if (program != null && programRaw != null) rawMap + (program to programRaw) else rawMap
             val done = synchronized(lock) {
@@ -404,6 +404,15 @@ class ObsClient(
         return if (cut.last().isHighSurrogate()) cut.dropLast(1) else cut
     }
 
+    private fun uniqueDisplayName(raw: String, taken: Map<String, String>): String? {
+        taken.entries.firstOrNull { it.value == raw }?.let { return it.key }
+        val base = sanitizeSceneName(raw).ifEmpty { return null }
+        var display = base
+        var n = 2
+        while (display in taken) display = "$base (${n++})"
+        return display
+    }
+
     private fun parseSceneNames(arr: JSONArray?): Pair<List<String>, Map<String, String>> {
         if (arr == null) return emptyList<String>() to emptyMap()
         val pairs = mutableListOf<Pair<String, Int>>()
@@ -413,7 +422,7 @@ class ObsClient(
             if (name.isNotEmpty() && !name.contains("(hidden)")) pairs += name to o.optInt("sceneIndex", 0)
         }
         val rawByDisplay = linkedMapOf<String, String>()
-        for ((raw, _) in pairs.sortedByDescending { it.second }) { val display = sanitizeSceneName(raw); if (display.isNotEmpty()) rawByDisplay.putIfAbsent(display, raw) }
+        for ((raw, _) in pairs.sortedByDescending { it.second }) { val display = uniqueDisplayName(raw, rawByDisplay); if (display != null) rawByDisplay.putIfAbsent(display, raw) }
         return rawByDisplay.keys.toList() to rawByDisplay
     }
 
@@ -576,8 +585,8 @@ class ObsClient(
             when (d.optString("eventType")) {
                 "CurrentProgramSceneChanged" -> {
                     val raw = data?.optString("sceneName") ?: ""
-                    val display = if (raw.isEmpty()) "" else sanitizeSceneName(raw)
-                    if (display.isNotEmpty()) {
+                    val display = if (raw.isEmpty()) null else uniqueDisplayName(raw, rawSceneNames)
+                    if (display != null) {
                         eventVersion++
                         _scenes.update { it.copy(programScene = display) }
                         rawSceneNames += display to raw
