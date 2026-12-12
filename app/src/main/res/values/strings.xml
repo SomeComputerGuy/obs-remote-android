@@ -46,4 +46,14 @@
     <string name="notification_channel_connection">Connection</string>
     <string name="cant_connect_prefix">Can\'t connect</string>
     <string name="notification_denied">Notifications are off, so the connection notification (with Disconnect) will be hidden. Disconnect from the top bar in the app instead.</string>
+    <string name="reorder_handle_cd">Reorder</string>
+    <string name="scene_switch_action">Switch to scene</string>
+    <string name="scene_move_up">Move up</string>
+    <string name="scene_move_down">Move down</string>
+    <string name="scene_hold_hint">Press and hold to switch</string>
+    <string name="hold_mode_title">Hold to switch &amp; custom scene order</string>
+    <string name="hold_mode_summary">Scene list: press and hold to switch, drag the handle to reorder. Off: tap-to-switch grid in OBS order.</string>
+    <string name="reset_scene_order">Reset scene order</string>
+    <string name="reset_scene_order_confirm_title">Reset scene order?</string>
+    <string name="reset_scene_order_confirm_message">Scenes will go back to the order in OBS for this server.</string>
 </resources>
