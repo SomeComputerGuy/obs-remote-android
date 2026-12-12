@@ -20,6 +20,9 @@ sealed interface UiScreen { data object Setup : UiScreen; data object Main : UiS
 internal fun isPasswordAuthError(message: String): Boolean =
     message == "Wrong password" || message == "Password required"
 
+internal fun seedPassword(conn: ConnectionState, password: String): String =
+    if ((conn as? ConnectionState.Failed)?.authFailed == true) "" else password
+
 internal fun previewRequestWidth(px: Int, fallback: Int): Int = if (px <= 0) fallback else px.coerceAtMost(960)
 
 internal fun mayAutoEnsureOnStart(enteredForegroundOnce: Boolean, wasStopped: Boolean): Boolean =
@@ -153,7 +156,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun setAuthFailure(message: String) {
         if (isPasswordAuthError(message)) {
-            _authError.value = message; _formError.value = null
+            _authError.value = message; _formError.value = null; _setupPassword.value = ""
         } else {
             _formError.value = message; _authError.value = null
         }
@@ -164,7 +167,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _setupVisit.value += 1
         val s = manager.draft.value ?: manager.savedSettings.value
         _setupAddress.value = s?.url ?: ""
-        _setupPassword.value = s?.password ?: ""
+        _setupPassword.value = seedPassword(manager.connection.value, s?.password ?: "")
     }
 
     fun setSetupAddress(value: String) { setupEdited = true; _setupAddress.value = value; _formError.value = null }
@@ -280,8 +283,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun clearAuthError() { _authError.value = null }
 
     fun reportNotificationDenied() { enqueueSnackbar(_snackbar, string(R.string.notification_denied)) }
-
-    fun requeueSnackbar(message: String) { enqueueSnackbar(_snackbar, message) }
 
     fun reportPreviewWidth(px: Int) {
         previewWidthPx = previewRequestWidth(px, previewWidthPx)
