@@ -13,7 +13,8 @@ class MainStatusTest {
         target: Boolean = true,
         loaded: Boolean = true,
         stale: Boolean = false,
-    ) = mainStatusTexts(conn, should, target, loaded, stale)
+        unreadable: Boolean = false,
+    ) = mainStatusTexts(conn, should, target, loaded, stale, unreadable)
 
     @Test fun connectingIsShortStatusOnly() {
         val t = texts(ConnectionState.Connecting, should = true, loaded = false)
@@ -32,13 +33,27 @@ class MainStatusTest {
         assertEquals(PlaceholderKind.Empty, t.preview)
     }
 
-    @Test fun failedAuthHasNoBanner() {
+    @Test fun failedAuthShowsDetailInBanner() {
         val t = texts(ConnectionState.Failed("Wrong password", true), should = true)
         assertEquals(StatusKind.CantConnect, t.status)
-        assertEquals(BannerKind.None, t.banner)
-        assertNull(t.bannerDetail)
+        assertEquals(BannerKind.FailedDetail, t.banner)
+        assertEquals("Wrong password", t.bannerDetail)
+        assertTrue(!t.passwordUnreadableBanner)
         assertEquals(PlaceholderKind.Empty, t.empty)
         assertEquals(PlaceholderKind.Empty, t.preview)
+    }
+
+    @Test fun unreadablePasswordReplacesConnectBanner() {
+        val t = texts(ConnectionState.Disconnected, should = false, unreadable = true)
+        assertTrue(t.passwordUnreadableBanner)
+        assertTrue(!t.userDisconnected)
+        assertEquals(BannerKind.None, t.banner)
+        // Also suppresses the wanted-reconnect banner, whose Retry would be a silent no-op.
+        assertTrue(texts(ConnectionState.Disconnected, should = true, unreadable = true).passwordUnreadableBanner)
+        assertEquals(BannerKind.None, texts(ConnectionState.Disconnected, should = true, unreadable = true).banner)
+        // Connected/readable states never show it.
+        assertTrue(!texts(ConnectionState.Connected, should = true, unreadable = true).passwordUnreadableBanner)
+        assertTrue(!texts(ConnectionState.Disconnected, should = false).passwordUnreadableBanner)
     }
 
     @Test fun disconnectedWantedIsReconnectingNotBannerText() {

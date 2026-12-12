@@ -8,6 +8,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -115,6 +116,25 @@ class PreviewLogicTest {
         assertTrue(intentStillCurrent(3, 3))
         assertTrue(!intentStillCurrent(3, 4))
         assertTrue(!intentStillCurrent(3, 2))
+    }
+
+    @Test fun closeSettingsCancelsDraftOnlyWithSavedServer() {
+        assertTrue(shouldCancelDraftOnClose(savedExists = true))
+        assertTrue(!shouldCancelDraftOnClose(savedExists = false))
+    }
+
+    @Test fun cancelledPreviewLoopNeverRestarts() {
+        assertTrue(shouldRestartPreviewLoop(jobActive = true, previewActiveNow = true))
+        assertTrue(!shouldRestartPreviewLoop(jobActive = false, previewActiveNow = true))
+        assertTrue(!shouldRestartPreviewLoop(jobActive = true, previewActiveNow = false))
+        assertTrue(!shouldRestartPreviewLoop(jobActive = false, previewActiveNow = false))
+    }
+
+    @Test fun awaitSwitchWithinBoundsAWedgedSwitch() = runBlocking {
+        val wedged = launch { delay(60_000L) }
+        assertFalse(awaitSwitchWithin(wedged, 50L))
+        wedged.cancel()
+        assertTrue(awaitSwitchWithin(launch { }, 1_000L))
     }
 
     @Test fun snackbarQueueDropsOldestWhenFull() = runBlocking {
