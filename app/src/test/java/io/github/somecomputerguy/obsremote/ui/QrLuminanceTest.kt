@@ -52,6 +52,26 @@ class QrLuminanceTest {
         assertEquals(text, decodeQrBitmap(bmp, QRCodeReader(), emptyMap()))
         val bad = upright.copyOf(); for (y in 100..140) for (x in 100..140) { val i = y * size + x; bad[i] = if (bad[i] == 0.toByte()) 255.toByte() else 0 }; assertEquals(null, decodeQrBitmap(BinaryBitmap(HybridBinarizer(qrLuminanceSource(bad, size, 0, 0, size, size, 0))), QRCodeReader(), emptyMap()))
     }
+    @Test fun geometryFailureReportRequiresCurrentCount() {
+        assertTrue(shouldReportGeometryFailure(GEOMETRY_FAILURE_LIMIT, closed = false, stopped = false, sessionCurrent = true, generationCurrent = true))
+        assertTrue(!shouldReportGeometryFailure(0, closed = false, stopped = false, sessionCurrent = true, generationCurrent = true))
+        assertTrue(!shouldReportGeometryFailure(GEOMETRY_FAILURE_LIMIT - 1, closed = false, stopped = false, sessionCurrent = true, generationCurrent = true))
+        assertTrue(!shouldReportGeometryFailure(GEOMETRY_FAILURE_LIMIT, closed = true, stopped = false, sessionCurrent = true, generationCurrent = true))
+        assertTrue(!shouldReportGeometryFailure(GEOMETRY_FAILURE_LIMIT, closed = false, stopped = true, sessionCurrent = true, generationCurrent = true))
+        assertTrue(!shouldReportGeometryFailure(GEOMETRY_FAILURE_LIMIT, closed = false, stopped = false, sessionCurrent = false, generationCurrent = true))
+        assertTrue(!shouldReportGeometryFailure(GEOMETRY_FAILURE_LIMIT, closed = false, stopped = false, sessionCurrent = true, generationCurrent = false))
+    }
+    @Test fun decodeRuntimeAndOomPropagateInsteadOfGeometryFailure() {
+        val bmp = BinaryBitmap(HybridBinarizer(qrLuminanceSource(upright, size, 0, 0, size, size, 0)))
+        val runtime = IllegalStateException("boom")
+        assertTrue(runCatching { decodeQrBitmap(bmp, ThrowingReader(runtime), emptyMap()) }.exceptionOrNull() === runtime)
+        val oom = OutOfMemoryError("boom")
+        assertTrue(runCatching { decodeQrBitmap(bmp, ThrowingReader(oom), emptyMap()) }.exceptionOrNull() === oom)
+    }
+    private class ThrowingReader(private val e: Throwable) : Reader {
+        override fun decode(image: BinaryBitmap): Result = throw e
+        override fun decode(image: BinaryBitmap, hints: MutableMap<DecodeHintType, *>): Result = throw e
+        override fun reset() {} }
     private class FailingReader(private val e: Exception) : Reader {
         override fun decode(image: BinaryBitmap): Result = throw e
         override fun decode(image: BinaryBitmap, hints: MutableMap<DecodeHintType, *>): Result = throw e
