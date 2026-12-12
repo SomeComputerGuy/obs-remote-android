@@ -36,7 +36,8 @@ fun QrScanScreen(onResult: (ConnectionSettings) -> Unit, onClose: () -> Unit, on
     val executor = remember { Executors.newSingleThreadExecutor() }
     val provider = remember { mutableStateOf<ProcessCameraProvider?>(null) }
     val handled = remember { AtomicBoolean(false) }
-    var notObs by remember { mutableStateOf(false) }
+    val closed = remember { AtomicBoolean(false) }
+    var notObs by remember { mutableStateOf(0) }
     val previewView = remember(context) { PreviewView(context).apply { scaleType = PreviewView.ScaleType.FILL_CENTER } }
     val preview = remember(previewView) { Preview.Builder().build().also { it.setSurfaceProvider(previewView.surfaceProvider) } }
     val analysis = remember(executor) {
@@ -48,9 +49,9 @@ fun QrScanScreen(onResult: (ConnectionSettings) -> Unit, onClose: () -> Unit, on
                     try {
                         val text = if (handled.get()) null else decodeQr(image, reader, hints)
                         val parsed = text?.let { ObsConnectUri.parse(it) }
-                        if (text != null && parsed == null) main.execute { notObs = true }
-                        if (parsed != null && handled.compareAndSet(false, true)) main.execute {
-                            provider.value?.unbindAll(); onResult(parsed)
+                        if (text != null && parsed == null) main.execute { if (!closed.get()) notObs++ }
+                        if (parsed != null && !closed.get() && handled.compareAndSet(false, true)) main.execute {
+                            if (!closed.get()) { provider.value?.unbindAll(); onResult(parsed) }
                         }
                     } finally { image.close() }
                 }
@@ -61,7 +62,7 @@ fun QrScanScreen(onResult: (ConnectionSettings) -> Unit, onClose: () -> Unit, on
         try { p.unbindAll(); p.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis) }
         catch (e: Exception) { onError() }
     }
-    DisposableEffect(executor) { onDispose { provider.value?.unbindAll(); executor.shutdown() } }
+    DisposableEffect(executor) { onDispose { closed.set(true); provider.value?.unbindAll(); executor.shutdown() } }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { provider.value?.unbindAll() }
     LifecycleEventEffect(Lifecycle.Event.ON_START) { if (provider.value != null) bindCamera() }
     LaunchedEffect(Unit) {
@@ -75,20 +76,22 @@ fun QrScanScreen(onResult: (ConnectionSettings) -> Unit, onClose: () -> Unit, on
         provider.value = p
         if (owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) bindCamera()
     }
-    LaunchedEffect(notObs) { if (notObs) { delay(2000); notObs = false } }
-    BackHandler { provider.value?.unbindAll(); onClose() }
+    LaunchedEffect(notObs) { if (notObs > 0) { delay(2000); notObs = 0 } }
+    BackHandler { closed.set(true); provider.value?.unbindAll(); onClose() }
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
         Column(Modifier.align(Alignment.TopCenter).fillMaxWidth().systemBarsPadding().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Text(stringResource(R.string.scan_qr_hint), color = Color.White)
-            if (notObs) Text(stringResource(R.string.not_obs_code), color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 12.dp))
+            if (notObs > 0) Text(stringResource(R.string.not_obs_code), color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 12.dp))
         }
-        Button(onClick = { provider.value?.unbindAll(); onClose() }, modifier = Modifier.align(Alignment.BottomCenter).systemBarsPadding().padding(24.dp)) { Text(stringResource(R.string.cancel)) }
+        Button(onClick = { closed.set(true); provider.value?.unbindAll(); onClose() }, modifier = Modifier.align(Alignment.BottomCenter).systemBarsPadding().padding(24.dp)) { Text(stringResource(R.string.cancel)) }
     }
 }
 private fun decodeQr(image: ImageProxy, reader: QRCodeReader, hints: Map<DecodeHintType, Any>): String? {
-    val plane = image.planes[0]
-    val data = ByteArray(plane.buffer.remaining()).also { plane.buffer.get(it) }
-    val source = PlanarYUVLuminanceSource(data, plane.rowStride, image.height, 0, 0, image.width, image.height, false)
-    return try { reader.decode(BinaryBitmap(HybridBinarizer(source)), hints).text } catch (e: Exception) { null }
+    return try {
+        val plane = image.planes[0]
+        val data = ByteArray(plane.buffer.remaining()).also { plane.buffer.get(it) }
+        val source = PlanarYUVLuminanceSource(data, plane.rowStride, image.height, 0, 0, image.width, image.height, false)
+        reader.decode(BinaryBitmap(HybridBinarizer(source)), hints).text
+    } catch (e: Exception) { null }
 }

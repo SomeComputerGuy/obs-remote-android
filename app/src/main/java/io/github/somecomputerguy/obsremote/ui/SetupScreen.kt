@@ -65,7 +65,7 @@ fun SetupScreen(viewModel: AppViewModel) {
         if (granted) { cameraError = null; showScanner = true } else cameraError = cameraNeeded
     }
     val onScan = {
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) showScanner = true
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) { cameraError = null; showScanner = true }
         else cameraLauncher.launch(Manifest.permission.CAMERA)
     }
     val invalidAddress = stringResource(R.string.invalid_address)
@@ -141,7 +141,7 @@ fun SetupScreen(viewModel: AppViewModel) {
             confirmButton = {
                 TextButton(onClick = {
                     showForgetConfirm = false; viewModel.forget()
-                    addressError = null; showPassword = false
+                    addressError = null; cameraError = null; showPassword = false
                 }) {
                     Text(stringResource(R.string.forget))
                 }
