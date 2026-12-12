@@ -21,7 +21,10 @@ internal fun isPasswordAuthError(message: String): Boolean =
     message == "Wrong password" || message == "Password required"
 
 internal fun seedPassword(conn: ConnectionState, password: String): String =
-    if ((conn as? ConnectionState.Failed)?.authFailed == true) "" else password
+    if ((conn as? ConnectionState.Failed)?.let { it.authFailed && isPasswordAuthError(it.message) } == true) "" else password
+
+internal fun shouldApplyFailureToSetup(screen: UiScreen, setupEdited: Boolean): Boolean =
+    screen != UiScreen.Setup || !setupEdited
 
 internal fun previewRequestWidth(px: Int, fallback: Int): Int = if (px <= 0) fallback else px.coerceAtMost(960)
 
@@ -111,12 +114,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     is ConnectionState.Failed -> {
                         _preview.value = null
+                        val applyToForm = shouldApplyFailureToSetup(_screen.value, setupEdited)
                         if (conn.authFailed) {
-                            setAuthFailure(conn.message)
+                            if (applyToForm) setAuthFailure(conn.message)
                             _screen.value = UiScreen.Setup
                             previewJob?.cancel()
                         } else {
-                            _formError.value = cleanServerText(conn.message)
+                            if (applyToForm) _formError.value = cleanServerText(conn.message)
                             previewJob?.cancel()
                         }
                     }
@@ -132,7 +136,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             manager.scenes.collect {
                 if (it.programScene != lastProgramScene) {
                     lastProgramScene = it.programScene
-                    _preview.value = null
                 }
                 if (it.programScene != null) startPreviewLoop()
             }
@@ -374,6 +377,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } finally { if (previewJob === loopJob) { previewJob = null; if (previewActive()) startPreviewLoop() } }
         }
+        _previewStale.value = false
         previewJob = loopJob; loopJob.start()
     }
 }

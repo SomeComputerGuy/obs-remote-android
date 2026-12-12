@@ -59,11 +59,22 @@ class PreviewLogicTest {
     @Test fun seedPasswordSuppressedOnlyOnAuthFailure() {
         assertEquals("", seedPassword(ConnectionState.Failed("Wrong password", true), "old"))
         assertEquals("", seedPassword(ConnectionState.Failed("Password required", true), "old"))
+        assertEquals("old", seedPassword(ConnectionState.Failed("OBS ended this session (kicked). Connect again from Settings.", true), "old"))
+        assertEquals("old", seedPassword(ConnectionState.Failed("This OBS version speaks an unsupported protocol version.", true), "old"))
+        assertEquals("old", seedPassword(ConnectionState.Failed("Session invalidated", true), "old"))
+        assertEquals("old", seedPassword(ConnectionState.Failed("Wrong password", false), "old"))
         assertEquals("old", seedPassword(ConnectionState.Connected, "old"))
         assertEquals("old", seedPassword(ConnectionState.Failed("refused", false), "old"))
         assertEquals("old", seedPassword(ConnectionState.Disconnected, "old"))
         assertEquals("old", seedPassword(ConnectionState.Connecting, "old"))
         assertEquals("", seedPassword(ConnectionState.Connected, ""))
+    }
+
+    @Test fun failureReachesFormUnlessSetupIsEdited() {
+        assertTrue(!shouldApplyFailureToSetup(UiScreen.Setup, true))
+        assertTrue(shouldApplyFailureToSetup(UiScreen.Setup, false))
+        assertTrue(shouldApplyFailureToSetup(UiScreen.Main, true))
+        assertTrue(shouldApplyFailureToSetup(UiScreen.Main, false))
     }
 
     @Test fun enqueueSnackbarDropsOldestWhenBufferFull() = runBlocking {

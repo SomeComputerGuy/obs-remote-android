@@ -75,6 +75,8 @@ fun MainScreen(viewModel: AppViewModel) {
     val previewPlaceholder = when {
         connection is ConnectionState.Connecting -> stringResource(R.string.status_connecting)
         connection is ConnectionState.Connected && !scenesLoaded -> stringResource(R.string.loading_scenes)
+        connection is ConnectionState.Connected && previewStale -> stringResource(R.string.no_preview)
+        connection is ConnectionState.Connected -> ""
         else -> stringResource(R.string.no_preview)
     }
     Scaffold(
