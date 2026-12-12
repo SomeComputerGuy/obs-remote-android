@@ -44,11 +44,27 @@ private fun sampledPixels(srcWidth: Int, srcHeight: Int, sample: Int): Long =
 
 internal fun cleanServerText(text: String): String = text.replace(Regex("[\\s\\p{C}]+"), " ").trim().take(200)
 
-// Non-suspending enqueue: drops the oldest queued message when full so a producer never parks behind a stopped collector.
-internal fun enqueueSnackbar(channel: Channel<String>, message: String) {
-    if (channel.trySend(message).isSuccess) return
-    channel.tryReceive()
-    channel.trySend(message)
+internal fun intentStillCurrent(captured: Int, current: Int): Boolean = captured == current
+
+// A message leaves the queue only when emit() returns, i.e. the collector finished showing it.
+// Cancelling the collector mid-show (backgrounding) throws out of emit() and keeps the message
+// for the next collector; fully shown messages are never replayed. Drops oldest when full.
+internal class SnackbarQueue {
+    private val lock = Any()
+    private val pending = ArrayDeque<String>()
+    private val signal = Channel<Unit>(Channel.CONFLATED)
+    val events: Flow<String> = flow {
+        while (true) {
+            val message = synchronized(lock) { pending.firstOrNull() }
+            if (message == null) { signal.receive(); continue }
+            emit(message)
+            synchronized(lock) { if (pending.firstOrNull() == message) pending.removeFirst() }
+        }
+    }
+    fun enqueue(message: String) {
+        synchronized(lock) { if (pending.size >= 64) pending.removeFirst(); pending.addLast(message) }
+        signal.trySend(Unit)
+    }
 }
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
@@ -77,13 +93,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val authError: StateFlow<String?> = _authError.asStateFlow()
     private val _formError = MutableStateFlow<String?>(null)
     val formError: StateFlow<String?> = _formError.asStateFlow()
-    private val _snackbar = Channel<String>(Channel.BUFFERED)
-    val snackbarEvents: Flow<String> = _snackbar.receiveAsFlow()
+    private val snackbarQueue = SnackbarQueue()
+    val snackbarEvents: Flow<String> = snackbarQueue.events
     private val foreground = MutableStateFlow(false)
     @Volatile private var previewWidthPx = 640
     private var previewJob: Job? = null
-    private val sceneSwitches = Channel<String>(Channel.CONFLATED)
-    private val previewDispatcher = Dispatchers.IO.limitedParallelism(1)
+    private val sceneSwitches = Channel<Pair<String, Int>>(Channel.CONFLATED)
+    // Serializes connect/disconnect/retry/forget intent so a queued job rechecks intent at run
+    // time and a later intent's manager call always lands after an earlier job's.
+    private val managerDispatcher = Dispatchers.Default.limitedParallelism(1)
+    @Volatile private var intentSeq = 0
+    @Volatile private var tapSeq = 0
     private var screenDecided = false
     private var enteredForegroundOnce = false
     private var wasStopped = false
@@ -141,20 +161,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch {
-            manager.events.collect { enqueueSnackbar(_snackbar, it) }
+            manager.events.collect { snackbarQueue.enqueue(it) }
         }
         // Single serial consumer: conflated channel keeps only the latest queued tap, and each
         // switch is awaited before the next is sent, so taps reach OBS in tap order.
         viewModelScope.launch {
             while (true) {
-                val name = sceneSwitches.receive()
+                val (name, gen) = sceneSwitches.receive()
+                if (!intentStillCurrent(gen, tapSeq)) continue
                 try {
                     // ObsClient.request() does a blocking socket send before suspending; keep it off Main.
                     withContext(Dispatchers.IO) { manager.setProgramScene(name) }
                 } catch (e: CancellationException) { throw e
-                } catch (e: ObsRequestException) { enqueueSnackbar(_snackbar, cleanServerText(e.message ?: string(R.string.obs_rejected)))
-                } catch (e: IllegalStateException) { enqueueSnackbar(_snackbar, cleanServerText(e.message ?: string(R.string.not_connected)))
-                } catch (e: Exception) { enqueueSnackbar(_snackbar, cleanServerText(e.message ?: string(R.string.scene_switch_failed))) }
+                } catch (e: ObsRequestException) { snackbarQueue.enqueue(cleanServerText(e.message ?: string(R.string.obs_rejected)))
+                } catch (e: IllegalStateException) { snackbarQueue.enqueue(cleanServerText(e.message ?: string(R.string.not_connected)))
+                } catch (e: Exception) { snackbarQueue.enqueue(cleanServerText(e.message ?: string(R.string.scene_switch_failed))) }
             }
         }
         viewModelScope.launch {
@@ -208,9 +229,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 _screen.value = UiScreen.Setup
                 _authError.value = string(R.string.password_unreadable); _formError.value = null
             } else if (manager.connection.value is ConnectionState.Connected) {
-                if (mayAutoEnsureOnStart(enteredForegroundOnce, wasStopped)) { consumeAutoEnsure(); manager.refresh() }
+                if (mayAutoEnsureOnStart(enteredForegroundOnce, wasStopped)) { consumeAutoEnsure(); viewModelScope.launch(managerDispatcher) { manager.refresh() } }
             } else if (mayAutoEnsureOnStart(enteredForegroundOnce, wasStopped)) {
-                consumeAutoEnsure(); manager.ensureConnected()
+                consumeAutoEnsure(); viewModelScope.launch(managerDispatcher) { manager.ensureConnected() }
             }
         }
         startPreviewLoop()
@@ -219,6 +240,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun onStop() {
         foreground.value = false
         wasStopped = true
+        tapSeq++
         _preview.value = null
         previewJob?.cancel()
     }
@@ -231,63 +253,73 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun connectFromSetup(url: String, password: String) {
         _authError.value = null; _formError.value = null
         _preview.value = null; previewJob?.cancel(); consumeAutoEnsure()
+        val gen = ++intentSeq; tapSeq++
         _screen.value = UiScreen.Main
-        manager.connectFromSetup(url, password)
-        if (hasStaleAuthFailure()) viewModelScope.launch(Dispatchers.Default) {
-            if (hasStaleAuthFailure()) { manager.disconnectByUser(); manager.manualRetry() }
+        viewModelScope.launch(managerDispatcher) { if (intentStillCurrent(gen, intentSeq)) manager.connectFromSetup(url, password) }
+        viewModelScope.launch(managerDispatcher) {
+            if (intentStillCurrent(gen, intentSeq) && hasStaleAuthFailure()) {
+                manager.disconnectByUser()
+                if (intentStillCurrent(gen, intentSeq)) manager.manualRetry()
+            }
         }
-        startPreviewLoop()
     }
 
     fun openSettings() {
-        _preview.value = null; _previewStale.value = false; previewJob?.cancel()
+        _preview.value = null; _previewStale.value = false
         _screen.value = UiScreen.Setup
+        previewJob?.cancel()
     }
 
     fun disconnect() {
+        intentSeq++; tapSeq++
         _formError.value = null
-        viewModelScope.launch(Dispatchers.Default) { manager.disconnectByUser() }
+        viewModelScope.launch(managerDispatcher) { manager.disconnectByUser() }
     }
 
     fun cancelSetup() {
         // Snapshot before cancelDraft clears the draft, or a draft auth failure reads as a saved-server failure.
         val connBefore = manager.connection.value
         val savedFailed = savedCredentialsFailed(connBefore, manager.draft.value, manager.savedSettings.value)
-        manager.cancelDraft()
-        if (savedFailed) {
-            (connBefore as? ConnectionState.Failed)?.message?.let { setAuthFailure(it) }
-            _screen.value = UiScreen.Setup
-            return
-        }
-        val target = manager.savedSettings.value
-        if (target == null) {
+        viewModelScope.launch {
+            withContext(managerDispatcher) { manager.cancelDraft() }
+            if (savedFailed) {
+                if (shouldApplyFailureToSetup(_screen.value, setupEdited)) {
+                    (connBefore as? ConnectionState.Failed)?.message?.let { setAuthFailure(it) }
+                }
+                _screen.value = UiScreen.Setup
+                return@launch
+            }
+            val target = manager.savedSettings.value
+            if (target == null) {
+                _authError.value = null; _formError.value = null
+                _screen.value = UiScreen.Setup
+                return@launch
+            }
+            if (target.passwordUnreadable) {
+                _screen.value = UiScreen.Setup
+                _authError.value = string(R.string.password_unreadable); _formError.value = null
+                return@launch
+            }
             _authError.value = null; _formError.value = null
-            _screen.value = UiScreen.Setup
-            return
+            _screen.value = UiScreen.Main
+            if (mayAutoEnsureOnStart(enteredForegroundOnce, wasStopped)) when (manager.connection.value) {
+                is ConnectionState.Connected -> { consumeAutoEnsure(); launch(managerDispatcher) { manager.refresh() } }
+                is ConnectionState.Connecting -> consumeAutoEnsure()
+                else -> { consumeAutoEnsure(); launch(managerDispatcher) { manager.ensureConnected() } }
+            }
+            startPreviewLoop()
         }
-        if (target.passwordUnreadable) {
-            _screen.value = UiScreen.Setup
-            _authError.value = string(R.string.password_unreadable); _formError.value = null
-            return
-        }
-        _authError.value = null; _formError.value = null
-        _screen.value = UiScreen.Main
-        if (mayAutoEnsureOnStart(enteredForegroundOnce, wasStopped)) when (manager.connection.value) {
-            is ConnectionState.Connected -> { consumeAutoEnsure(); manager.refresh() }
-            is ConnectionState.Connecting -> consumeAutoEnsure()
-            else -> { consumeAutoEnsure(); manager.ensureConnected() }
-        }
-        startPreviewLoop()
     }
 
     fun forget() {
+        intentSeq++; tapSeq++
         _authError.value = null; _formError.value = null
         _preview.value = null
         previewJob?.cancel()
-        val job = manager.forget()
-        seedSetupForm()
         _screen.value = UiScreen.Setup
         viewModelScope.launch {
+            val job = withContext(managerDispatcher) { manager.forget() }
+            if (!setupEdited) seedSetupForm()
             job.join()
             val target = manager.draft.value ?: manager.savedSettings.value
             if (target != null && _screen.value == UiScreen.Setup) {
@@ -300,22 +332,25 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun retry() {
-        viewModelScope.launch(Dispatchers.Default) {
+        val gen = ++intentSeq
+        viewModelScope.launch(managerDispatcher) {
+            if (!intentStillCurrent(gen, intentSeq)) return@launch
             if (hasStaleAuthFailure()) manager.disconnectByUser()
+            if (!intentStillCurrent(gen, intentSeq)) return@launch
             manager.manualRetry()
         }
     }
 
     fun clearAuthError() { _authError.value = null }
 
-    fun reportNotificationDenied() { enqueueSnackbar(_snackbar, string(R.string.notification_denied)) }
+    fun reportNotificationDenied() { snackbarQueue.enqueue(string(R.string.notification_denied)) }
 
     fun reportPreviewWidth(px: Int) {
         previewWidthPx = previewRequestWidth(px, previewWidthPx)
     }
 
     fun setProgramScene(name: String) {
-        sceneSwitches.trySend(name)
+        sceneSwitches.trySend(name to tapSeq)
     }
 
     private fun string(resId: Int): String = getApplication<Application>().getString(resId)
@@ -342,6 +377,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (old?.isActive == true) return
         lateinit var loopJob: Job
         loopJob = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            // Fresh single-thread dispatcher per loop: a predecessor parked in screenshot()'s
+            // blocking send holds its dispatcher forever, and successors must not queue behind it.
+            val dispatcher = Dispatchers.IO.limitedParallelism(1)
             var backoffMs = 100L
             var lastGoodAt = System.nanoTime()
             var unavailableAnnounced = false
@@ -352,7 +390,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 withTimeoutOrNull(500L) { old?.join() }
                 while (isActive && previewJob === loopJob && previewActive()) {
                     val width = previewWidthPx
-                    val frame = withContext(previewDispatcher) {
+                    val frame = withContext(dispatcher) {
                         val scene = manager.scenes.value.programScene
                         val bytes = if (scene == null) null else try {
                             manager.screenshot(scene, width)
@@ -370,7 +408,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         backoffMs = 100L; lastGoodAt = System.nanoTime(); _previewStale.value = false; unavailableAnnounced = false
                     } else if (scene != null && current && (System.nanoTime() - lastGoodAt) / 1_000_000 >= 3_000L) {
                         _previewStale.value = true
-                        if (_preview.value == null && !unavailableAnnounced) { enqueueSnackbar(_snackbar, string(R.string.no_preview)); unavailableAnnounced = true }
+                        if (_preview.value == null && !unavailableAnnounced) { snackbarQueue.enqueue(string(R.string.no_preview)); unavailableAnnounced = true }
                     }
                     delay(backoffMs)
                     if (!published && current) backoffMs = (backoffMs * 2).coerceAtMost(2_000L)
