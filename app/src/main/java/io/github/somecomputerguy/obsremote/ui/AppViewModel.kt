@@ -7,7 +7,6 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.somecomputerguy.obsremote.ConnectionManager
-import io.github.somecomputerguy.obsremote.savedCredentialsFailed
 import io.github.somecomputerguy.obsremote.R
 import io.github.somecomputerguy.obsremote.obs.ConnectionState
 import io.github.somecomputerguy.obsremote.obs.ObsRequestException
@@ -15,7 +14,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
 
-sealed interface UiScreen { data object Setup : UiScreen; data object Main : UiScreen; data object About : UiScreen }
+sealed interface UiScreen { data object Setup : UiScreen; data object Main : UiScreen; data object Settings : UiScreen; data object About : UiScreen }
 
 internal fun isPasswordAuthError(message: String): Boolean =
     message == "Wrong password" || message == "Password required"
@@ -23,8 +22,13 @@ internal fun isPasswordAuthError(message: String): Boolean =
 internal fun seedPassword(conn: ConnectionState, password: String): String =
     if ((conn as? ConnectionState.Failed)?.let { it.authFailed && isPasswordAuthError(it.message) } == true) "" else password
 
-internal fun shouldApplyFailureToSetup(screen: UiScreen, setupEdited: Boolean): Boolean =
-    screen != UiScreen.Setup || !setupEdited
+internal fun shouldApplyFailureToSetup(screen: UiScreen, edited: Boolean): Boolean =
+    (screen != UiScreen.Setup && screen != UiScreen.Settings) || !edited
+
+internal fun showsInitialScreen(savedExists: Boolean, draftExists: Boolean): Boolean = !savedExists && !draftExists
+
+internal fun settingsDirty(address: String, password: String, baseUrl: String?, basePassword: String?): Boolean =
+    address != (baseUrl ?: "") || password != (basePassword ?: "")
 
 internal fun disconnectedAppliesToSetup(screen: UiScreen, setupEdited: Boolean, shouldBeConnected: Boolean, hasTarget: Boolean): Boolean =
     shouldBeConnected && hasTarget && shouldApplyFailureToSetup(screen, setupEdited)
@@ -93,6 +97,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val setupPassword: StateFlow<String> = _setupPassword.asStateFlow()
     private val _setupVisit = MutableStateFlow(0)
     val setupVisit: StateFlow<Int> = _setupVisit.asStateFlow()
+    private val _settingsAddress = MutableStateFlow("")
+    private val _settingsPassword = MutableStateFlow("")
+    val settingsAddress: StateFlow<String> = _settingsAddress.asStateFlow()
+    val settingsPassword: StateFlow<String> = _settingsPassword.asStateFlow()
+    private val _settingsVisit = MutableStateFlow(0)
+    val settingsVisit: StateFlow<Int> = _settingsVisit.asStateFlow()
     private val _previewStale = MutableStateFlow(false)
     val previewStale: StateFlow<Boolean> = _previewStale.asStateFlow()
     private val _authError = MutableStateFlow<String?>(null)
@@ -115,6 +125,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var wasStopped = false
     private var lastProgramScene: String? = null
     private var setupEdited = false
+    private var settingsEdited = false
+    private var pendingSave = false
 
     init {
         viewModelScope.launch {
@@ -136,14 +148,23 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 when (conn) {
                     is ConnectionState.Connected -> {
                         _authError.value = null; _formError.value = null
+                        if (pendingSave && _screen.value == UiScreen.Settings) {
+                            pendingSave = false
+                            _screen.value = UiScreen.Main
+                        }
                         startPreviewLoop()
                     }
                     is ConnectionState.Failed -> {
                         _preview.value = null
-                        val applyToForm = shouldApplyFailureToSetup(_screen.value, setupEdited)
+                        val edited = if (_screen.value == UiScreen.Settings) settingsEdited else setupEdited
+                        // A failure of the user's own Save/connect attempt always reaches the form,
+                        // even though typing marked it edited.
+                        val applyToForm = pendingSave || shouldApplyFailureToSetup(_screen.value, edited)
                         if (conn.authFailed) {
                             if (applyToForm) setAuthFailure(conn.message)
-                            _screen.value = UiScreen.Setup
+                            // Only the initial screen (no saved server) takes auth failures back to the form;
+                            // a saved server's failure stays on Main/Settings and never wipes or reroutes.
+                            if (manager.savedSettings.value == null) _screen.value = UiScreen.Setup
                             previewJob?.cancel()
                         } else {
                             if (applyToForm) _formError.value = cleanServerText(conn.message)
@@ -153,7 +174,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     is ConnectionState.Disconnected -> {
                         _preview.value = null
                         previewJob?.cancel()
-                        if (disconnectedAppliesToSetup(_screen.value, setupEdited, manager.shouldBeConnected.value, (manager.draft.value ?: manager.savedSettings.value) != null))
+                        val edited = if (_screen.value == UiScreen.Settings) settingsEdited else setupEdited
+                        if (disconnectedAppliesToSetup(_screen.value, edited, manager.shouldBeConnected.value, (manager.draft.value ?: manager.savedSettings.value) != null))
                             _formError.value = string(R.string.not_connected)
                     }
                     is ConnectionState.Connecting -> { _preview.value = null; previewJob?.cancel() }
@@ -193,20 +215,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             var prev = _screen.value
             _screen.collect { scr ->
                 if (scr == UiScreen.Setup && prev != UiScreen.Setup) seedSetupForm()
+                if (scr == UiScreen.Settings && prev != UiScreen.Settings) seedSettingsForm()
                 prev = scr
             }
         }
     }
 
-    private fun initialScreen(): UiScreen {
-        val target = manager.draft.value ?: manager.savedSettings.value
-        val conn = manager.connection.value
-        return if (target == null || target.passwordUnreadable || (conn is ConnectionState.Failed && conn.authFailed)) UiScreen.Setup else UiScreen.Main
-    }
+    private fun initialScreen(): UiScreen =
+        if (showsInitialScreen(manager.savedSettings.value != null, manager.draft.value != null)) UiScreen.Setup else UiScreen.Main
 
     private fun setAuthFailure(message: String) {
         if (isPasswordAuthError(message)) {
-            _authError.value = message; _formError.value = null; _setupPassword.value = ""
+            _authError.value = message; _formError.value = null
+            if (_screen.value == UiScreen.Settings) _settingsPassword.value = "" else _setupPassword.value = ""
         } else {
             _formError.value = message; _authError.value = null
         }
@@ -224,6 +245,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setSetupPassword(value: String) { setupEdited = true; _setupPassword.value = value; clearAuthError(); _formError.value = null }
 
+    private fun seedSettingsForm() {
+        settingsEdited = false
+        _settingsVisit.value += 1
+        val s = manager.draft.value ?: manager.savedSettings.value
+        _settingsAddress.value = s?.url ?: ""
+        _settingsPassword.value = seedPassword(manager.connection.value, s?.password ?: "")
+    }
+
+    fun setSettingsAddress(value: String) { settingsEdited = true; _settingsAddress.value = value; _formError.value = null }
+
+    fun setSettingsPassword(value: String) { settingsEdited = true; _settingsPassword.value = value; clearAuthError(); _formError.value = null }
+
     private fun consumeAutoEnsure() { enteredForegroundOnce = true; wasStopped = false }
 
     fun onStart() {
@@ -236,13 +269,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         if (_screen.value == UiScreen.Main) {
-            if (target.passwordUnreadable) {
-                _screen.value = UiScreen.Setup
-                _authError.value = string(R.string.password_unreadable); _formError.value = null
-            } else if (manager.connection.value is ConnectionState.Connected) {
-                if (mayAutoEnsureOnStart(enteredForegroundOnce, wasStopped)) { consumeAutoEnsure(); viewModelScope.launch(managerDispatcher) { manager.refresh() } }
-            } else if (mayAutoEnsureOnStart(enteredForegroundOnce, wasStopped)) {
-                consumeAutoEnsure(); viewModelScope.launch(managerDispatcher) { manager.ensureConnected() }
+            if (!target.passwordUnreadable) {
+                if (manager.connection.value is ConnectionState.Connected) {
+                    if (mayAutoEnsureOnStart(enteredForegroundOnce, wasStopped)) { consumeAutoEnsure(); viewModelScope.launch(managerDispatcher) { manager.refresh() } }
+                } else if (mayAutoEnsureOnStart(enteredForegroundOnce, wasStopped)) {
+                    consumeAutoEnsure(); viewModelScope.launch(managerDispatcher) { manager.ensureConnected() }
+                }
             }
         }
         startPreviewLoop()
@@ -263,6 +295,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun connectFromSetup(url: String, password: String) {
         _authError.value = null; _formError.value = null
+        pendingSave = false
         _preview.value = null; previewJob?.cancel(); consumeAutoEnsure()
         val gen = ++intentSeq; tapSeq++
         _screen.value = UiScreen.Main
@@ -275,9 +308,23 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun saveFromSettings(url: String, password: String) {
+        _authError.value = null; _formError.value = null
+        _preview.value = null; previewJob?.cancel(); consumeAutoEnsure()
+        val gen = ++intentSeq; tapSeq++
+        pendingSave = true
+        viewModelScope.launch(managerDispatcher) { if (intentStillCurrent(gen, intentSeq)) manager.connectFromSetup(url, password) }
+        viewModelScope.launch(managerDispatcher) {
+            if (intentStillCurrent(gen, intentSeq) && hasStaleAuthFailure()) {
+                manager.disconnectByUser()
+                if (intentStillCurrent(gen, intentSeq)) manager.manualRetry()
+            }
+        }
+    }
+
     fun openSettings() {
         _preview.value = null; _previewStale.value = false
-        _screen.value = UiScreen.Setup
+        _screen.value = UiScreen.Settings
         previewJob?.cancel()
     }
 
@@ -295,36 +342,28 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun disconnect() {
         intentSeq++; tapSeq++
+        pendingSave = false
         _formError.value = null
         viewModelScope.launch(managerDispatcher) { manager.disconnectByUser() }
     }
 
-    fun cancelSetup() {
-        // Snapshot before cancelDraft clears the draft, or a draft auth failure reads as a saved-server failure.
-        val connBefore = manager.connection.value
-        val savedFailed = savedCredentialsFailed(connBefore, manager.draft.value, manager.savedSettings.value)
+    fun closeSettings() {
+        // Back discards unsaved edits: cancelDraft drops any pending draft and reconnects the saved server.
+        pendingSave = false
         viewModelScope.launch {
             withContext(managerDispatcher) { manager.cancelDraft() }
-            if (savedFailed) {
-                if (shouldApplyFailureToSetup(_screen.value, setupEdited)) {
-                    (connBefore as? ConnectionState.Failed)?.message?.let { setAuthFailure(it) }
-                }
-                _screen.value = UiScreen.Setup
-                return@launch
-            }
             val target = manager.savedSettings.value
             if (target == null) {
                 _authError.value = null; _formError.value = null
                 _screen.value = UiScreen.Setup
                 return@launch
             }
+            _screen.value = UiScreen.Main
             if (target.passwordUnreadable) {
-                _screen.value = UiScreen.Setup
                 _authError.value = string(R.string.password_unreadable); _formError.value = null
                 return@launch
             }
             _authError.value = null; _formError.value = null
-            _screen.value = UiScreen.Main
             if (mayAutoEnsureOnStart(enteredForegroundOnce, wasStopped)) when (manager.connection.value) {
                 is ConnectionState.Connected -> { consumeAutoEnsure(); launch(managerDispatcher) { manager.refresh() } }
                 is ConnectionState.Connecting -> consumeAutoEnsure()
@@ -336,18 +375,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun forget() {
         intentSeq++; tapSeq++
+        pendingSave = false
         _authError.value = null; _formError.value = null
         _preview.value = null
         previewJob?.cancel()
-        _screen.value = UiScreen.Setup
         viewModelScope.launch {
             val job = withContext(managerDispatcher) { manager.forget() }
-            if (!setupEdited) seedSetupForm()
             job.join()
-            val target = manager.draft.value ?: manager.savedSettings.value
-            if (target != null && _screen.value == UiScreen.Setup) {
-                if (!setupEdited) seedSetupForm()
-                if (target.passwordUnreadable && _setupPassword.value.isEmpty()) {
+            if (manager.savedSettings.value == null && manager.draft.value == null) {
+                seedSetupForm()
+                _screen.value = UiScreen.Setup
+            } else {
+                seedSettingsForm()
+                _screen.value = UiScreen.Settings
+                if (manager.savedSettings.value?.passwordUnreadable == true) {
                     _authError.value = string(R.string.password_unreadable); _formError.value = null
                 }
             }

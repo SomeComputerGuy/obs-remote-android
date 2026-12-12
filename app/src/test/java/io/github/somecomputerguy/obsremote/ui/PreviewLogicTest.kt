@@ -79,6 +79,27 @@ class PreviewLogicTest {
         assertTrue(shouldApplyFailureToSetup(UiScreen.Setup, false))
         assertTrue(shouldApplyFailureToSetup(UiScreen.Main, true))
         assertTrue(shouldApplyFailureToSetup(UiScreen.Main, false))
+        assertTrue(!shouldApplyFailureToSetup(UiScreen.Settings, true))
+        assertTrue(shouldApplyFailureToSetup(UiScreen.Settings, false))
+        assertTrue(shouldApplyFailureToSetup(UiScreen.About, true))
+    }
+
+    @Test fun initialScreenOnlyWhenNoServerSavedOrDraft() {
+        assertTrue(showsInitialScreen(savedExists = false, draftExists = false))
+        assertTrue(!showsInitialScreen(savedExists = true, draftExists = false))
+        assertTrue(!showsInitialScreen(savedExists = false, draftExists = true))
+        assertTrue(!showsInitialScreen(savedExists = true, draftExists = true))
+    }
+
+    @Test fun settingsDirtyComparesAgainstBaseDetails() {
+        assertTrue(!settingsDirty("ws://h:4455", "pw", "ws://h:4455", "pw"))
+        assertTrue(settingsDirty("ws://h2:4455", "pw", "ws://h:4455", "pw"))
+        assertTrue(settingsDirty("ws://h:4455", "pw2", "ws://h:4455", "pw"))
+        assertTrue(!settingsDirty("", "", null, null))
+        assertTrue(settingsDirty("ws://h:4455", "", null, null))
+        // Wrong-password seed clears the base password: retyping it is a change, an untouched empty field is not.
+        assertTrue(!settingsDirty("ws://h:4455", "", "ws://h:4455", ""))
+        assertTrue(settingsDirty("ws://h:4455", "old", "ws://h:4455", ""))
     }
 
     @Test fun disconnectedReachesFormOnlyForUnexpectedLossWithTarget() {
