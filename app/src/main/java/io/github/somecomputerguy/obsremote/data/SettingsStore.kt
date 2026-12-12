@@ -53,11 +53,8 @@ class SettingsStore internal constructor(private val prefs: SettingsPrefs, priva
             before = prefs.all
             val editor = prefs.edit().putString(KEY_URL, settings.url)
             if (settings.password.isEmpty()) {
-                if (settings.passwordUnreadable) editor.commit()
-                else {
-                    val storedAlias = prefsString(KEY_PW_ALIAS)?.takeIf { it == ALIAS || it == ALIAS_ALT } ?: ALIAS
-                    editor.remove(KEY_PW_IV).remove(KEY_PW_CT).remove(KEY_PW_ALIAS).commit() && deleteKey(storedAlias)
-                }
+                val storedAlias = prefsString(KEY_PW_ALIAS)?.takeIf { it == ALIAS || it == ALIAS_ALT } ?: ALIAS
+                editor.remove(KEY_PW_IV).remove(KEY_PW_CT).remove(KEY_PW_ALIAS).commit() && deleteKey(storedAlias)
             } else {
                 val currentAlias = prefsString(KEY_PW_ALIAS)?.takeIf { it == ALIAS || it == ALIAS_ALT } ?: ALIAS
                 var result: Pair<String, Pair<String, String>>? = null
