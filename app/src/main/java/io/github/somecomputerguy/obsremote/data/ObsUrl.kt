@@ -22,6 +22,7 @@ object ObsUrl {
 
         val authority = afterScheme.takeWhile { it != '/' && it != '?' && it != '#' }
         if ('\\' in authority || '%' in authority) return null
+        if (authority.any { val t = Character.getType(it); t == Character.FORMAT.toInt() || t == Character.LINE_SEPARATOR.toInt() || t == Character.PARAGRAPH_SEPARATOR.toInt() || it == '⁄' || it == '∕' }) return null
         if ('@' in authority) return null
         val hostPort = authority.substringAfterLast('@')
         val mappedHost = url.host
