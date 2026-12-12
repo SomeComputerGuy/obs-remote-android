@@ -46,6 +46,9 @@ internal fun notificationDenialSnackbar(rationaleBefore: Boolean, rationaleAfter
 // (process start / relaunch after finish) or after a genuine stop, never on rotation recreation.
 internal fun notificationEpisodeIsNew(began: Boolean, stopped: Boolean): Boolean = !began || stopped
 
+internal fun notificationLaunchAllowed(askedThisEpisode: Boolean, requestPending: Boolean): Boolean =
+    !askedThisEpisode && !requestPending
+
 internal class ForegroundEpisodeState : ViewModel() {
     var began = false
     var stopped = false
@@ -75,27 +78,30 @@ class MainActivity : ComponentActivity() {
                 var notificationEverAsked by rememberSaveable { mutableStateOf(false) }
                 var rationaleBefore by rememberSaveable { mutableStateOf(false) }
                 var firstAskPending by rememberSaveable { mutableStateOf(false) }
+                var notificationRequestPending by rememberSaveable { mutableStateOf(false) }
                 val notificationLauncher = rememberLauncherForActivityResult(
                     ActivityResultContracts.RequestPermission(),
                 ) { granted ->
+                    notificationRequestPending = false
                     if (!granted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                         notificationDenialSnackbar(rationaleBefore, this@MainActivity.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS), firstAskPending)
                     ) viewModel.reportNotificationDenied()
                 }
                 LaunchedEffect(shouldBeConnected, startedTick) {
-                    if (!shouldBeConnected) { notificationAskedThisEpisode = false; return@LaunchedEffect }
+                    if (!shouldBeConnected) return@LaunchedEffect
                     lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                        if (notificationAskedThisEpisode || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                        if (!notificationLaunchAllowed(notificationAskedThisEpisode, notificationRequestPending) || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
                             context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return@repeatOnLifecycle
                         rationaleBefore = this@MainActivity.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)
                         firstAskPending = !notificationEverAsked
                         notificationAskedThisEpisode = true
+                        notificationRequestPending = true
                         if (runCatching { notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }.isSuccess) notificationEverAsked = true
-                        else { notificationAskedThisEpisode = false; viewModel.reportNotificationDenied() }
+                        else { notificationAskedThisEpisode = false; notificationRequestPending = false; viewModel.reportNotificationDenied() }
                     }
                 }
                 LifecycleEventEffect(Lifecycle.Event.ON_START) {
-                    if (notificationEpisodeIsNew(episodeState.began, episodeState.stopped)) { notificationAskedThisEpisode = false; startedTick++ }
+                    if (notificationEpisodeIsNew(episodeState.began, episodeState.stopped)) { notificationAskedThisEpisode = false; notificationRequestPending = false; startedTick++ }
                     episodeState.began = true; episodeState.stopped = false
                     viewModel.onStart()
                 }
