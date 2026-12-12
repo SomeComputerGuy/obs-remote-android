@@ -60,6 +60,15 @@ internal fun shouldRestartPreviewLoop(jobActive: Boolean, previewActiveNow: Bool
 internal fun shouldRouteConnectedToMain(screen: UiScreen, pendingSave: Boolean, hasTarget: Boolean): Boolean =
     (pendingSave && screen == UiScreen.Settings) || (screen == UiScreen.Setup && hasTarget)
 
+// A Settings save attempt keeps routing to Main across its background retries: only a
+// Connected (attempt resolved here, wherever the user now is) or an auth failure (terminal,
+// no retry) ends it; Disconnected/Connecting are transient while the manager retries.
+internal fun nextPendingSaveRoute(route: Boolean, conn: ConnectionState): Boolean = when (conn) {
+    is ConnectionState.Connected -> false
+    is ConnectionState.Failed -> route && !conn.authFailed
+    else -> route
+}
+
 internal fun shouldRouteAuthFailureToSetup(screen: UiScreen, savedExists: Boolean): Boolean =
     screen == UiScreen.Main && !savedExists
 
@@ -166,6 +175,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var settingsEdited = false
     private val _pendingSave = MutableStateFlow(false)
     val pendingSave: StateFlow<Boolean> = _pendingSave.asStateFlow()
+    // Separate from _pendingSave: that one is consumed by the first failure (form error is
+    // shown once, Save re-enables after an edit); this one routes the attempt's eventual
+    // Connected from Settings to Main. Written from the manager dispatcher too (re-assert).
+    @Volatile private var pendingSaveRoute = false
 
     init {
         viewModelScope.launch {
@@ -184,10 +197,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             manager.connection.collect { conn ->
+                val route = pendingSaveRoute
+                pendingSaveRoute = nextPendingSaveRoute(route, conn)
                 when (conn) {
                     is ConnectionState.Connected -> {
                         _authError.value = null; _formError.value = null
-                        if (shouldRouteConnectedToMain(_screen.value, _pendingSave.value, (manager.draft.value ?: manager.savedSettings.value) != null)) {
+                        if (shouldRouteConnectedToMain(_screen.value, route, (manager.draft.value ?: manager.savedSettings.value) != null)) {
                             _pendingSave.value = false
                             _screen.value = UiScreen.Main
                         }
@@ -199,6 +214,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         // A failure of the user's own Save/connect attempt always reaches the form,
                         // even though typing marked it edited; consuming pendingSave here stops that
                         // one attempt's flag from applying later background-retry outcomes to edits.
+                        // pendingSaveRoute survives a non-auth failure (updated above): the manager
+                        // keeps retrying the draft and its Connected must still route out of Settings.
                         val applyToForm = _pendingSave.value || shouldApplyFailureToSetup(_screen.value, edited)
                         _pendingSave.value = false
                         if (conn.authFailed) {
@@ -351,7 +368,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun connectFromSetup(url: String, password: String) {
         _authError.value = null; _formError.value = null
-        _pendingSave.value = false
+        _pendingSave.value = false; pendingSaveRoute = false
         _preview.value = null; previewJob?.cancel(); consumeAutoEnsure()
         val gen = ++intentSeq; tapSeq++; switchJob?.cancel()
         _screen.value = UiScreen.Main
@@ -370,7 +387,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _authError.value = null; _formError.value = null
         _preview.value = null; previewJob?.cancel(); consumeAutoEnsure()
         val gen = ++intentSeq; tapSeq++; switchJob?.cancel()
-        _pendingSave.value = true
+        _pendingSave.value = true; pendingSaveRoute = true
         viewModelScope.launch(managerDispatcher) {
             if (!intentStillCurrent(gen, intentSeq)) return@launch
             if (hasStaleAuthFailure()) manager.disconnectByUser()
@@ -378,7 +395,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             manager.connectFromSetup(url, password)
             // The stale-clear disconnect may have raced the Disconnected collector clearing
             // pendingSave; re-assert it for this attempt once the connect has started.
-            if (intentStillCurrent(gen, intentSeq)) _pendingSave.value = true
+            if (intentStillCurrent(gen, intentSeq)) { _pendingSave.value = true; pendingSaveRoute = true }
         }
     }
 
@@ -402,7 +419,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun disconnect() {
         intentSeq++; tapSeq++; switchJob?.cancel()
-        _pendingSave.value = false
+        _pendingSave.value = false; pendingSaveRoute = false
         _authError.value = null; _formError.value = null
         viewModelScope.launch(managerDispatcher) { manager.disconnectByUser() }
     }
@@ -411,7 +428,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         // Settings is only entered from Main, so Back returns there whenever a target (saved or
         // draft) exists; Setup only when nothing was ever entered. With a saved server the draft
         // is discarded; with none it stays the retry target and Main shows its status.
-        _pendingSave.value = false
+        _pendingSave.value = false; pendingSaveRoute = false
         val gen = ++intentSeq
         viewModelScope.launch {
             if (shouldCancelDraftOnClose(manager.savedSettings.value != null)) withContext(managerDispatcher) { manager.cancelDraft() }
@@ -441,7 +458,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun forget() {
         val gen = ++intentSeq; tapSeq++; switchJob?.cancel()
-        _pendingSave.value = false
+        _pendingSave.value = false; pendingSaveRoute = false
         _authError.value = null; _formError.value = null
         _preview.value = null
         previewJob?.cancel()
