@@ -35,6 +35,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.somecomputerguy.obsremote.ui.AboutScreen
 import io.github.somecomputerguy.obsremote.ui.AppViewModel
 import io.github.somecomputerguy.obsremote.ui.MainScreen
+import io.github.somecomputerguy.obsremote.ui.SettingsScreen
 import io.github.somecomputerguy.obsremote.ui.SetupScreen
 import io.github.somecomputerguy.obsremote.ui.UiScreen
 import io.github.somecomputerguy.obsremote.ui.theme.ObsRemoteTheme
@@ -111,6 +112,7 @@ class MainActivity : ComponentActivity() {
                             when (screen) {
                                 UiScreen.Setup -> SetupScreen(viewModel)
                                 UiScreen.Main -> MainScreen(viewModel)
+                                UiScreen.Settings -> SettingsScreen(viewModel)
                                 UiScreen.About -> AboutScreen(onBack = { viewModel.closeAbout() })
                             }
                         }
