@@ -1004,6 +1004,63 @@ class ObsClientTest {
     }
 
     @Test
+    fun collectionChangingWaitsForParkedSend() = runBlocking {
+        val fake = FakeObs(); val sendGate = CountDownLatch(1); val sendEntered = CountDownLatch(1)
+        val http = object : OkHttpClient() {
+            override fun newWebSocket(request: Request, listener: WebSocketListener): WebSocket {
+                lateinit var w: GatedWs
+                val forward = object : WebSocketListener() {
+                    override fun onOpen(ws: WebSocket, r: Response) = listener.onOpen(w, r)
+                    override fun onMessage(ws: WebSocket, t: String) = listener.onMessage(w, t)
+                    override fun onClosing(ws: WebSocket, c: Int, r: String) = listener.onClosing(w, c, r)
+                    override fun onClosed(ws: WebSocket, c: Int, r: String) = listener.onClosed(w, c, r); override fun onFailure(ws: WebSocket, t: Throwable, r: Response?) = listener.onFailure(w, t, r)
+                }
+                w = GatedWs(super.newWebSocket(request, forward), null, CountDownLatch(0), sendGate, sendEntered); return w
+            }
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default); scopes += scope; val client = ObsClient(scope, http).also { clients += it }
+        try {
+            client.connect(startServer(fake), "testpassword"); awaitConnected(client)
+            val loaded = awaitScenes(client) { it.scenes.isNotEmpty() }
+            val pendingReq = async(Dispatchers.Default) { runCatching { client.setProgramScene("Scene A") } }
+            assertTrue(sendEntered.await(5, TimeUnit.SECONDS))
+            fake.sendEvent("CurrentSceneCollectionChanging", JSONObject().put("sceneCollectionName", "New"))
+            kotlinx.coroutines.delay(500)
+            // The flag flip (which clears scenes) waits for the parked send holding sendLock.
+            assertEquals(loaded, client.scenes.value)
+            sendGate.countDown()
+            val r = withTimeout(2_000) { pendingReq.await() }
+            assertTrue(!r.isFailure)
+            assertEquals("Scene A", fake.lastSetScene)
+            assertEquals(SceneState(), awaitScenes(client) { it == SceneState() })
+            try { client.setProgramScene("Scene A"); fail("expected ObsRequestException") }
+            catch (e: ObsRequestException) { assertEquals("Scene collection changing", e.message) }
+        } finally { sendGate.countDown() }
+    }
+
+    @Test
+    fun slowOpenStillIdentifiesWithinBudgetAfterOpen() = runBlocking {
+        val fake = FakeObs()
+        val http = object : OkHttpClient() {
+            override fun newWebSocket(request: Request, listener: WebSocketListener): WebSocket {
+                lateinit var w: WebSocket
+                val forward = object : WebSocketListener() {
+                    override fun onOpen(ws: WebSocket, r: Response) { try { Thread.sleep(1_500) } catch (e: InterruptedException) { }; listener.onOpen(w, r) }
+                    override fun onMessage(ws: WebSocket, t: String) = listener.onMessage(w, t)
+                    override fun onClosing(ws: WebSocket, c: Int, r: String) = listener.onClosing(w, c, r)
+                    override fun onClosed(ws: WebSocket, c: Int, r: String) = listener.onClosed(w, c, r); override fun onFailure(ws: WebSocket, t: Throwable, r: Response?) = listener.onFailure(w, t, r)
+                }
+                w = super.newWebSocket(request, forward); return w
+            }
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default); scopes += scope
+        val client = ObsClient(scope, http, identifyTimeoutMs = 1_000).also { clients += it }
+        client.connect(startServer(fake), "testpassword")
+        awaitConnected(client)
+        assertTrue(awaitScenes(client) { it.scenes.isNotEmpty() }.scenes.isNotEmpty())
+    }
+
+    @Test
     fun identifiedBeforeIdentifyIsIgnoredAndDeepJsonDoesNotCrash() = runBlocking {
         val fake = FakeObs(identifyBeforeHello = true); val client = newClient(requestTimeoutMs = 2_000)
         client.connect(startServer(fake), "testpassword"); awaitConnected(client)

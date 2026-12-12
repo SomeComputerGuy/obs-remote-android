@@ -129,6 +129,9 @@ class ObsClient(
             if (gen == generation && !terminalLatch) { socket = ws; true } else false
         }
         if (!assigned) { try { ws.cancel() } catch (t: Throwable) { }; return }
+    }
+
+    private fun launchIdentifyWatchdog(gen: Int, url: String) {
         val watchdog = scope.launch {
             delay(identifyTimeoutMs)
             var toCancel: WebSocket? = null
@@ -524,7 +527,10 @@ class ObsClient(
 
     private inner class Listener(private val gen: Int, private val capturedUrl: String, private val capturedPassword: String) : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
-            synchronized(lock) { if (gen == generation && !terminalLatch) socket = webSocket }
+            val ok = synchronized(lock) { if (gen == generation && !terminalLatch) { socket = webSocket; true } else false }
+            // Start the identify budget only after the handshake: OkHttp's connectTimeout bounds the
+            // handshake itself, so the two deadlines no longer race to the same expiry.
+            if (ok) launchIdentifyWatchdog(gen, capturedUrl)
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) {
@@ -579,6 +585,21 @@ class ObsClient(
                 val a = d.optJSONObject("authentication"); val s = a?.opt("salt") as? String; val c = a?.opt("challenge") as? String
                 val canAuth = synchronized(lock) { gen == generation && !terminalLatch && !identifySent }
                 if (canAuth && capturedPassword.isNotEmpty() && !s.isNullOrEmpty() && s.length <= MAX_AUTH_CHARS && !c.isNullOrEmpty() && c.length <= MAX_AUTH_CHARS) preAuth = authResponse(capturedPassword, s, c)
+            }
+            if (msg.optInt("op", -1) == 5 && d.optString("eventType") == "CurrentSceneCollectionChanging") {
+                // Flip the flag under sendLock (acquired before lock, as in request()) so a send that
+                // passed revalidation completes before the flag flips; later sends are refused.
+                synchronized(sendLock) {
+                    synchronized(lock) {
+                        if (gen != generation || terminalLatch) return
+                        malformedStreak = 0
+                        if (!identified) return
+                        collectionChanging = true
+                        eventVersion++
+                        clearScenesLocked()
+                    }
+                }
+                return
             }
             val snap = synchronized(lock) { rawSceneNames to programRawName }; var progSnap: String? = null; var listSnap: String? = null
             if (msg.optInt("op", -1) == 5) when (d.optString("eventType")) {
@@ -712,11 +733,6 @@ class ObsClient(
                         rawSceneNames = if (progRaw != null && progDisplay != null) parsedScenes.second + (progDisplay to progRaw) else parsedScenes.second
                         _scenes.update { it.copy(scenes = parsedScenes.first, programScene = progDisplay ?: it.programScene) }
                     }
-                }
-                "CurrentSceneCollectionChanging" -> {
-                    collectionChanging = true
-                    eventVersion++
-                    clearScenesLocked()
                 }
                 "CurrentSceneCollectionChanged" -> {
                     collectionChanging = false
