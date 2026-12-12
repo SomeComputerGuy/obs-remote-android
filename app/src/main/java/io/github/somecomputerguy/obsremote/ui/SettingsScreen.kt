@@ -58,11 +58,15 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.somecomputerguy.obsremote.R
 import io.github.somecomputerguy.obsremote.data.ObsUrl
 import io.github.somecomputerguy.obsremote.data.parseHoldDelayMs
 import io.github.somecomputerguy.obsremote.net.PhoneConnectionType
+import io.github.somecomputerguy.obsremote.net.PhoneNetwork
 import io.github.somecomputerguy.obsremote.net.PhoneNetworkObserver
 import io.github.somecomputerguy.obsremote.net.isDifferentNetwork
 import kotlinx.coroutines.launch
@@ -87,6 +91,26 @@ fun SettingsScreen(viewModel: AppViewModel) {
     val holdDelayMs by viewModel.holdDelayMs.collectAsStateWithLifecycle()
     val pendingSave by viewModel.pendingSave.collectAsStateWithLifecycle()
     val hasCustomOrder by viewModel.hasCustomOrder.collectAsStateWithLifecycle()
+    // Observer lives above the scanner early return and follows STARTED/STOPPED, so the network
+    // callback is not left running in the background and is not restarted on every scan.
+    val networkContext = LocalContext.current
+    val networkObserver = remember { PhoneNetworkObserver(networkContext.applicationContext) }
+    val networkLifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(networkObserver, networkLifecycleOwner) {
+        val lifecycleObserver = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> networkObserver.start()
+                Lifecycle.Event.ON_STOP -> networkObserver.stop()
+                else -> Unit
+            }
+        }
+        networkLifecycleOwner.lifecycle.addObserver(lifecycleObserver)
+        onDispose {
+            networkLifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
+            networkObserver.stop()
+        }
+    }
+    val phoneNetwork by networkObserver.state.collectAsStateWithLifecycle()
     var showPassword by rememberSaveable(settingsVisit) { mutableStateOf(false) }
     var addressError by rememberSaveable(settingsVisit) { mutableStateOf<String?>(null) }
     var showResetServerConfirm by rememberSaveable { mutableStateOf(false) }
@@ -173,7 +197,7 @@ fun SettingsScreen(viewModel: AppViewModel) {
             enabled = saveEnabled,
             modifier = Modifier.fillMaxWidth().padding(top = 20.dp).heightIn(min = 48.dp),
         ) { Text(stringResource(if (pendingSave) R.string.status_connecting else R.string.save)) }
-        NetworkSection(address)
+        NetworkSection(address, phoneNetwork)
         Row(
             modifier = Modifier.fillMaxWidth().padding(top = 20.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -252,14 +276,8 @@ fun SettingsScreen(viewModel: AppViewModel) {
 }
 
 @Composable
-private fun NetworkSection(obsUrl: String?) {
+private fun NetworkSection(obsUrl: String?, phone: PhoneNetwork) {
     val context = LocalContext.current
-    val observer = remember { PhoneNetworkObserver(context.applicationContext) }
-    DisposableEffect(observer) {
-        observer.start()
-        onDispose { observer.stop() }
-    }
-    val phone by observer.state.collectAsStateWithLifecycle()
     val phoneLine = when (phone.type) {
         PhoneConnectionType.WIFI -> phone.ipv4?.let { stringResource(R.string.net_this_phone_wifi_ip, it) } ?: stringResource(R.string.net_this_phone_wifi)
         PhoneConnectionType.MOBILE -> phone.ipv4?.let { stringResource(R.string.net_this_phone_mobile_ip, it) } ?: stringResource(R.string.net_this_phone_mobile)

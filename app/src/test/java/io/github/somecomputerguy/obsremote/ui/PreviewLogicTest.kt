@@ -170,6 +170,21 @@ class PreviewLogicTest {
         assertTrue(awaitSwitchWithin(launch { }, 1_000L))
     }
 
+    @Test fun awaitSwitchWithinCancelsJobOnTimeout() = runBlocking {
+        val wedged = launch { delay(60_000L) }
+        assertFalse(awaitSwitchWithin(wedged, 50L))
+        assertTrue(wedged.isCancelled)
+    }
+
+    @Test fun staleAuthFailureNeedsIntentAndAuthFailure() {
+        assertTrue(hasStaleAuthFailureState(true, ConnectionState.Failed("Wrong password", true)))
+        assertTrue(!hasStaleAuthFailureState(false, ConnectionState.Failed("Wrong password", true)))
+        assertTrue(!hasStaleAuthFailureState(true, ConnectionState.Failed("unreachable", false)))
+        assertTrue(!hasStaleAuthFailureState(true, ConnectionState.Connected))
+        assertTrue(!hasStaleAuthFailureState(true, ConnectionState.Connecting))
+        assertTrue(!hasStaleAuthFailureState(true, ConnectionState.Disconnected))
+    }
+
     @Test fun snackbarQueueDropsOldestWhenFull() = runBlocking {
         val q = SnackbarQueue()
         repeat(65) { q.enqueue("m$it") }

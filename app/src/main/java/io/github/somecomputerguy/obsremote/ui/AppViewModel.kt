@@ -69,9 +69,16 @@ internal fun shouldClearPreviewOnProgramChange(previous: String?, next: String?)
     next != null && previous != next
 
 // Bounded join: cancelling the join await returns even when the target job is parked in a
-// blocking call that ignores cancellation, so the caller is never wedged by it.
-internal suspend fun awaitSwitchWithin(job: Job, timeoutMs: Long): Boolean =
-    withTimeoutOrNull(timeoutMs) { job.join() } != null
+// blocking call that ignores cancellation, so the caller is never wedged by it. On timeout the
+// job is cancelled so an abandoned switch cannot later apply or add a stale snackbar.
+internal suspend fun awaitSwitchWithin(job: Job, timeoutMs: Long): Boolean {
+    val completed = withTimeoutOrNull(timeoutMs) { job.join() } != null
+    if (!completed) job.cancel()
+    return completed
+}
+
+internal fun hasStaleAuthFailureState(shouldBeConnected: Boolean, conn: ConnectionState): Boolean =
+    shouldBeConnected && (conn as? ConnectionState.Failed)?.authFailed == true
 
 // A message leaves the queue only when emit() returns, i.e. the collector finished showing it.
 // Cancelling the collector mid-show (backgrounding) throws out of emit() and keeps the message
@@ -135,6 +142,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val foreground = MutableStateFlow(false)
     @Volatile private var previewWidthPx = 640
     private var previewJob: Job? = null
+    private var switchJob: Job? = null
     private val sceneSwitches = Channel<Pair<String, Int>>(Channel.CONFLATED)
     // Serializes connect/disconnect/retry/forget intent so a queued job rechecks intent at run
     // time and a later intent's manager call always lands after an earlier job's.
@@ -192,11 +200,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             if (shouldRouteAuthFailureToSetup(_screen.value, manager.savedSettings.value != null)) _screen.value = UiScreen.Setup
                             previewJob?.cancel()
                         } else {
-                            if (applyToForm) _formError.value = cleanServerText(conn.message)
+                            if (applyToForm) { _formError.value = cleanServerText(conn.message); _authError.value = null }
                             previewJob?.cancel()
                         }
                     }
                     is ConnectionState.Disconnected -> {
+                        _pendingSave.value = false
                         _preview.value = null
                         previewJob?.cancel()
                         val edited = if (_screen.value == UiScreen.Settings) settingsEdited else setupEdited
@@ -235,12 +244,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 val job = viewModelScope.launch(Dispatchers.IO) {
                     try { manager.setProgramScene(name) }
                     catch (e: CancellationException) { throw e
-                    } catch (e: ObsRequestException) { snackbarQueue.enqueue(cleanServerText(e.message ?: string(R.string.obs_rejected)))
-                    } catch (e: IllegalStateException) { snackbarQueue.enqueue(cleanServerText(e.message ?: string(R.string.not_connected)))
-                    } catch (e: Exception) { snackbarQueue.enqueue(cleanServerText(e.message ?: string(R.string.scene_switch_failed))) }
+                    } catch (e: ObsRequestException) { if (intentStillCurrent(gen, tapSeq)) snackbarQueue.enqueue(cleanServerText(e.message ?: string(R.string.obs_rejected)))
+                    } catch (e: IllegalStateException) { if (intentStillCurrent(gen, tapSeq)) snackbarQueue.enqueue(cleanServerText(e.message ?: string(R.string.not_connected)))
+                    } catch (e: Exception) { if (intentStillCurrent(gen, tapSeq)) snackbarQueue.enqueue(cleanServerText(e.message ?: string(R.string.scene_switch_failed))) }
                 }
-                // 15s exceeds ObsClient's 10s request timeout, which starts after its blocking send.
-                if (!awaitSwitchWithin(job, 15_000L) && job.isActive) snackbarQueue.enqueue(string(R.string.scene_switch_failed))
+                switchJob = job
+                try {
+                    // 15s exceeds ObsClient's 10s request timeout, which starts after its blocking send.
+                    // awaitSwitchWithin cancels the job on timeout; the generation recheck stops a
+                    // superseded tap's failure snackbar (e.g. after disconnect/onStop bumped tapSeq).
+                    if (!awaitSwitchWithin(job, 15_000L) && intentStillCurrent(gen, tapSeq)) snackbarQueue.enqueue(string(R.string.scene_switch_failed))
+                } finally { if (switchJob === job) switchJob = null }
             }
         }
         viewModelScope.launch {
@@ -316,6 +330,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         foreground.value = false
         wasStopped = true
         tapSeq++
+        switchJob?.cancel()
         _preview.value = null
         previewJob?.cancel()
     }
@@ -323,34 +338,38 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     // A service-start failure leaves the previous auth failure current while shouldBeConnected
     // stays true; that failure belongs to old credentials and must not block the scheduled retry.
     private fun hasStaleAuthFailure(): Boolean =
-        manager.shouldBeConnected.value && (manager.connection.value as? ConnectionState.Failed)?.authFailed == true
+        hasStaleAuthFailureState(manager.shouldBeConnected.value, manager.connection.value)
 
     fun connectFromSetup(url: String, password: String) {
         _authError.value = null; _formError.value = null
         _pendingSave.value = false
         _preview.value = null; previewJob?.cancel(); consumeAutoEnsure()
-        val gen = ++intentSeq; tapSeq++
+        val gen = ++intentSeq; tapSeq++; switchJob?.cancel()
         _screen.value = UiScreen.Main
-        viewModelScope.launch(managerDispatcher) { if (intentStillCurrent(gen, intentSeq)) manager.connectFromSetup(url, password) }
+        // Stale-auth clearing and the new attempt run in ONE job, clearing before connecting:
+        // a second job re-reading the state after the async connect starts could misread a fast
+        // auth failure of the new (wrong) password as the old stale failure and re-dial it.
         viewModelScope.launch(managerDispatcher) {
-            if (intentStillCurrent(gen, intentSeq) && hasStaleAuthFailure()) {
-                manager.disconnectByUser()
-                if (intentStillCurrent(gen, intentSeq)) manager.manualRetry()
-            }
+            if (!intentStillCurrent(gen, intentSeq)) return@launch
+            if (hasStaleAuthFailure()) manager.disconnectByUser()
+            if (!intentStillCurrent(gen, intentSeq)) return@launch
+            manager.connectFromSetup(url, password)
         }
     }
 
     fun saveFromSettings(url: String, password: String) {
         _authError.value = null; _formError.value = null
         _preview.value = null; previewJob?.cancel(); consumeAutoEnsure()
-        val gen = ++intentSeq; tapSeq++
+        val gen = ++intentSeq; tapSeq++; switchJob?.cancel()
         _pendingSave.value = true
-        viewModelScope.launch(managerDispatcher) { if (intentStillCurrent(gen, intentSeq)) manager.connectFromSetup(url, password) }
         viewModelScope.launch(managerDispatcher) {
-            if (intentStillCurrent(gen, intentSeq) && hasStaleAuthFailure()) {
-                manager.disconnectByUser()
-                if (intentStillCurrent(gen, intentSeq)) manager.manualRetry()
-            }
+            if (!intentStillCurrent(gen, intentSeq)) return@launch
+            if (hasStaleAuthFailure()) manager.disconnectByUser()
+            if (!intentStillCurrent(gen, intentSeq)) return@launch
+            manager.connectFromSetup(url, password)
+            // The stale-clear disconnect may have raced the Disconnected collector clearing
+            // pendingSave; re-assert it for this attempt once the connect has started.
+            if (intentStillCurrent(gen, intentSeq)) _pendingSave.value = true
         }
     }
 
@@ -373,9 +392,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun disconnect() {
-        intentSeq++; tapSeq++
+        intentSeq++; tapSeq++; switchJob?.cancel()
         _pendingSave.value = false
-        _formError.value = null
+        _authError.value = null; _formError.value = null
         viewModelScope.launch(managerDispatcher) { manager.disconnectByUser() }
     }
 
@@ -384,8 +403,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         // draft) exists; Setup only when nothing was ever entered. With a saved server the draft
         // is discarded; with none it stays the retry target and Main shows its status.
         _pendingSave.value = false
+        val gen = ++intentSeq
         viewModelScope.launch {
             if (shouldCancelDraftOnClose(manager.savedSettings.value != null)) withContext(managerDispatcher) { manager.cancelDraft() }
+            // A Save/Disconnect/Forget tapped during the suspension bumps intentSeq and wins:
+            // do not force the screen or queue ensureConnected over the newer intent.
+            if (!intentStillCurrent(gen, intentSeq)) return@launch
             val target = manager.savedSettings.value ?: manager.draft.value
             if (target == null) {
                 _authError.value = null; _formError.value = null
@@ -399,16 +422,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
             _authError.value = null; _formError.value = null
             if (mayAutoEnsureOnStart(enteredForegroundOnce, wasStopped)) when (manager.connection.value) {
-                is ConnectionState.Connected -> { consumeAutoEnsure(); launch(managerDispatcher) { manager.refresh() } }
+                is ConnectionState.Connected -> { consumeAutoEnsure(); launch(managerDispatcher) { if (intentStillCurrent(gen, intentSeq)) manager.refresh() } }
                 is ConnectionState.Connecting -> consumeAutoEnsure()
-                else -> { consumeAutoEnsure(); launch(managerDispatcher) { manager.ensureConnected() } }
+                else -> { consumeAutoEnsure(); launch(managerDispatcher) { if (intentStillCurrent(gen, intentSeq)) manager.ensureConnected() } }
             }
             startPreviewLoop()
         }
     }
 
     fun forget() {
-        intentSeq++; tapSeq++
+        val gen = ++intentSeq; tapSeq++; switchJob?.cancel()
         _pendingSave.value = false
         _authError.value = null; _formError.value = null
         _preview.value = null
@@ -416,6 +439,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val job = withContext(managerDispatcher) { manager.forget() }
             job.join()
+            if (!intentStillCurrent(gen, intentSeq)) return@launch
             if (manager.savedSettings.value == null && manager.draft.value == null) {
                 seedSetupForm()
                 _screen.value = UiScreen.Setup
@@ -430,6 +454,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun retry() {
+        _authError.value = null; _formError.value = null
         val gen = ++intentSeq
         viewModelScope.launch(managerDispatcher) {
             if (!intentStillCurrent(gen, intentSeq)) return@launch
@@ -487,10 +512,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             var lastGoodAt = System.nanoTime()
             var unavailableAnnounced = false
             try {
-                // Bounded join: a predecessor parked in screenshot()'s blocking send cannot be
-                // cancelled; waiting unbounded would strand this loop. Identity checks below
-                // stop a stale predecessor publishing after this loop takes over.
-                withTimeoutOrNull(500L) { old?.join() }
+                // Wait (suspending, holding no IO thread) until a cancelled predecessor parked in
+                // screenshot()'s blocking send actually finishes, instead of proceeding after one
+                // bounded join and stranding this loop's IO thread entering sendLock behind it.
+                // Identity/active checks stop the wait if this loop is itself superseded.
+                val prev = old
+                while (prev != null && prev.isActive && isActive && previewJob === loopJob && previewActive()) {
+                    if (withTimeoutOrNull(500L) { prev.join() } != null) break
+                }
                 while (isActive && previewJob === loopJob && previewActive()) {
                     val width = previewWidthPx
                     val frame = withContext(dispatcher) {
