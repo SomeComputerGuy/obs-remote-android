@@ -1,6 +1,8 @@
 package io.github.somecomputerguy.obsremote
 import io.github.somecomputerguy.obsremote.data.ConnectionSettings
 import io.github.somecomputerguy.obsremote.obs.ConnectionState
+import io.github.somecomputerguy.obsremote.ui.previewRequestWidth
+import io.github.somecomputerguy.obsremote.ui.screenshotSampleSize
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -28,5 +30,28 @@ class ConnectionManagerLogicTest {
         assertFalse(retryStillValid(1, 1, null, null))
         assertTrue(retryStillValid(1, 1, saved, saved))
         assertTrue(retryStillValid(1, 1, draft, draft))
+    }
+    @Test fun screenshotSampleSizeDownsamplesToRequestedWidth() {
+        assertEquals(1, screenshotSampleSize(640, 360, 640))
+        assertEquals(2, screenshotSampleSize(1_920, 1_080, 640))
+        assertEquals(4, screenshotSampleSize(4_000, 2_250, 640))
+        assertEquals(4, screenshotSampleSize(1_280, 720, 320))
+    }
+    @Test fun screenshotSampleSizeRejectsAbsurdOrInvalid() {
+        assertEquals(0, screenshotSampleSize(0, 720, 640))
+        assertEquals(0, screenshotSampleSize(1_280, 0, 640))
+        assertEquals(0, screenshotSampleSize(1_280, 720, 0))
+        assertEquals(0, screenshotSampleSize(1_280, 720, -5))
+        assertEquals(0, screenshotSampleSize(20_000, 720, 640))
+        assertEquals(0, screenshotSampleSize(1_280, 20_000, 640))
+        assertEquals(0, screenshotSampleSize(16_384, 16_384, 640))
+        assertEquals(0, screenshotSampleSize(-1, 720, 640))
+    }
+    @Test fun previewRequestWidthNeverOnePixelFromZero() {
+        assertEquals(640, previewRequestWidth(0, 640))
+        assertEquals(640, previewRequestWidth(-3, 640))
+        assertEquals(480, previewRequestWidth(480, 640))
+        assertEquals(960, previewRequestWidth(2_000, 640))
+        assertEquals(1, previewRequestWidth(1, 640))
     }
 }

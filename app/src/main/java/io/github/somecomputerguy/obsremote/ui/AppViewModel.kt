@@ -19,6 +19,16 @@ sealed interface UiScreen { data object Setup : UiScreen; data object Main : UiS
 internal fun isPasswordAuthError(message: String): Boolean =
     message == "Wrong password" || message == "Password required"
 
+internal fun previewRequestWidth(px: Int, fallback: Int): Int = if (px <= 0) fallback else px.coerceAtMost(960)
+
+internal fun screenshotSampleSize(srcWidth: Int, srcHeight: Int, requestedWidth: Int): Int {
+    if (requestedWidth <= 0 || srcWidth <= 0 || srcHeight <= 0) return 0
+    if (srcWidth > 16_384 || srcHeight > 16_384 || srcWidth.toLong() * srcHeight.toLong() > 64_000_000L) return 0
+    var sample = 1
+    while (srcWidth / (sample * 2) >= requestedWidth) sample *= 2
+    return sample
+}
+
 class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val manager: ConnectionManager = ConnectionManager.get(application)
     private val saved0 = manager.savedSettings.value
@@ -36,6 +46,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val scenes = manager.scenes
     val scenesLoaded = manager.scenesLoaded
     val shouldBeConnected = manager.shouldBeConnected
+    val settingsLoaded = manager.settingsLoaded
     private val _preview = MutableStateFlow<ImageBitmap?>(null)
     val preview: StateFlow<ImageBitmap?> = _preview.asStateFlow()
     private val _setupAddress = MutableStateFlow(target0?.url ?: "")
@@ -61,9 +72,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val foreground = MutableStateFlow(false)
     private var previewWidthPx = 640
     private var previewJob: Job? = null
+    private var screenDecided = manager.settingsLoaded.value
     private var lastProgramScene: String? = null
 
     init {
+        viewModelScope.launch {
+            manager.settingsLoaded.collect { loaded ->
+                if (!loaded || screenDecided) return@collect
+                screenDecided = true
+                seedSetupForm()
+                if (initialScreen() == UiScreen.Main) _screen.value = UiScreen.Main
+                if (manager.draft.value == null && manager.savedSettings.value?.passwordUnreadable == true) _authError.value = string(R.string.password_unreadable)
+                if (foreground.value) onStart()
+            }
+        }
         viewModelScope.launch {
             manager.connection.collect { conn ->
                 when (conn) {
@@ -110,6 +132,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun initialScreen(): UiScreen {
+        val target = manager.draft.value ?: manager.savedSettings.value
+        val conn = manager.connection.value
+        return if (target == null || target.passwordUnreadable || (conn is ConnectionState.Failed && conn.authFailed)) UiScreen.Setup else UiScreen.Main
+    }
+
     private fun setAuthFailure(message: String) {
         if (isPasswordAuthError(message)) {
             _authError.value = message; _formError.value = null
@@ -130,6 +158,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onStart() {
         foreground.value = true
+        if (!manager.settingsLoaded.value) return
         val target = manager.draft.value ?: manager.savedSettings.value
         if (target == null) {
             _screen.value = UiScreen.Setup
@@ -162,7 +191,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         startPreviewLoop()
     }
 
-    fun openSettings() { _screen.value = UiScreen.Setup }
+    fun openSettings() {
+        _preview.value = null; _previewStale.value = false
+        _screen.value = UiScreen.Setup
+    }
 
     fun disconnect() {
         manager.disconnectByUser()
@@ -208,8 +240,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun clearAuthError() { _authError.value = null; _formError.value = null }
 
     fun reportPreviewWidth(px: Int) {
-        val width = px.coerceIn(1, 960)
-        if (width != previewWidthPx) previewWidthPx = width
+        previewWidthPx = previewRequestWidth(px, previewWidthPx)
     }
 
     fun setProgramScene(name: String) {
@@ -229,35 +260,46 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         foreground.value && _screen.value == UiScreen.Main &&
             manager.connection.value is ConnectionState.Connected && manager.scenes.value.programScene != null
 
+    private fun decodeBounded(bytes: ByteArray, requestedWidth: Int): ImageBitmap? {
+        if (bytes.isEmpty() || bytes.size > 20_000_000) return null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds) }
+        val sample = screenshotSampleSize(bounds.outWidth, bounds.outHeight, requestedWidth); if (sample == 0) return null
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        return try {
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()
+        } catch (e: OutOfMemoryError) { null
+        } catch (e: Exception) { null }
+    }
+
     private fun startPreviewLoop() {
         if (previewJob?.isActive == true || !previewActive()) return
-        val job = viewModelScope.launch {
+        lateinit var loopJob: Job
+        loopJob = viewModelScope.launch(start = CoroutineStart.LAZY) {
             var backoffMs = 100L
             var lastGoodAt = System.nanoTime()
             try {
-                while (isActive && previewActive()) {
+                while (isActive && previewJob === loopJob && previewActive()) {
                     val scene = manager.scenes.value.programScene ?: break
                     val bytes = try {
                         manager.screenshot(scene, previewWidthPx)
                     } catch (e: CancellationException) { throw e
                     } catch (e: Exception) { null }
                     val bitmap = if (bytes == null) null else withContext(Dispatchers.Default) {
-                        try { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-                        } catch (e: Exception) { null }
+                        decodeBounded(bytes, previewWidthPx)
                     }
+                    val current = previewJob === loopJob
                     if (bitmap != null) {
-                        if (previewActive() && manager.scenes.value.programScene == scene) _preview.value = bitmap
-                        backoffMs = 100L
-                        lastGoodAt = System.nanoTime()
-                        _previewStale.value = false
-                    } else if ((System.nanoTime() - lastGoodAt) / 1_000_000 >= 3_000L) {
+                        if (current && previewActive() && manager.scenes.value.programScene == scene) _preview.value = bitmap
+                        if (current) { backoffMs = 100L; lastGoodAt = System.nanoTime(); _previewStale.value = false }
+                    } else if (current && (System.nanoTime() - lastGoodAt) / 1_000_000 >= 3_000L) {
                         _previewStale.value = true
                     }
                     delay(backoffMs)
-                    if (bitmap == null) backoffMs = (backoffMs * 2).coerceAtMost(2_000L)
+                    if (bitmap == null && current) backoffMs = (backoffMs * 2).coerceAtMost(2_000L)
                 }
-            } finally { if (previewJob == currentCoroutineContext()[Job] ) previewJob = null }
+            } finally { if (previewJob === loopJob) previewJob = null }
         }
-        previewJob = job
+        previewJob = loopJob; loopJob.start()
     }
 }
