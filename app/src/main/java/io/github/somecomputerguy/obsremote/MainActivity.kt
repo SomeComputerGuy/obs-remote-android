@@ -36,7 +36,6 @@ import io.github.somecomputerguy.obsremote.ui.MainScreen
 import io.github.somecomputerguy.obsremote.ui.SetupScreen
 import io.github.somecomputerguy.obsremote.ui.UiScreen
 import io.github.somecomputerguy.obsremote.ui.theme.ObsRemoteTheme
-import kotlinx.coroutines.CancellationException
 
 internal fun notificationDenialSnackbar(rationaleBefore: Boolean, rationaleAfter: Boolean, firstAsk: Boolean): Boolean = rationaleBefore || rationaleAfter || firstAsk
 
@@ -54,10 +53,7 @@ class MainActivity : ComponentActivity() {
                 val lifecycleOwner = LocalLifecycleOwner.current
                 LaunchedEffect(lifecycleOwner) {
                     lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                        viewModel.snackbarEvents.collect { message ->
-                            try { snackbarHostState.showSnackbar(message) }
-                            catch (e: CancellationException) { if (snackbarHostState.currentSnackbarData?.visuals?.message != message) viewModel.requeueSnackbar(message); throw e }
-                        }
+                        viewModel.snackbarEvents.collect { snackbarHostState.showSnackbar(it) }
                     }
                 }
                 val context = LocalContext.current

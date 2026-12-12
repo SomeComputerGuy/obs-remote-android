@@ -1,5 +1,6 @@
 package io.github.somecomputerguy.obsremote.ui
 
+import io.github.somecomputerguy.obsremote.obs.ConnectionState
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -53,6 +54,16 @@ class PreviewLogicTest {
         assertTrue(isPasswordAuthError("Wrong password"))
         assertTrue(isPasswordAuthError("Password required"))
         assertTrue(!isPasswordAuthError("wrong password"))
+    }
+
+    @Test fun seedPasswordSuppressedOnlyOnAuthFailure() {
+        assertEquals("", seedPassword(ConnectionState.Failed("Wrong password", true), "old"))
+        assertEquals("", seedPassword(ConnectionState.Failed("Password required", true), "old"))
+        assertEquals("old", seedPassword(ConnectionState.Connected, "old"))
+        assertEquals("old", seedPassword(ConnectionState.Failed("refused", false), "old"))
+        assertEquals("old", seedPassword(ConnectionState.Disconnected, "old"))
+        assertEquals("old", seedPassword(ConnectionState.Connecting, "old"))
+        assertEquals("", seedPassword(ConnectionState.Connected, ""))
     }
 
     @Test fun enqueueSnackbarDropsOldestWhenBufferFull() = runBlocking {
