@@ -65,6 +65,20 @@ class ObsUrlTest {
         "ws://obs.example.com%3A4455" to null,
         "ws://[fd00::1]junk" to null,
         "ws://[fd00::1]junk:4455" to null,
+        "ws://secret＠obs.example.com" to null,
+        "ws://obs.example.com／evil.com" to null,
+        "ws://obs.example.com：4455" to null,
+        "ws://obs.example.com＼evil" to null,
+        "ws://obs？evil.example.com" to null,
+        "ws://obs＃evil.example.com" to null,
+        "ws://obs％evil.example.com" to null,
+        "ws://obs［evil.example.com" to null,
+        "ws://obs］evil.example.com" to null,
+        "ws://obs　example.com" to null,
+        "fd00::1" to null,
+        "ws://[fd00::1" to null,
+        "ws://ｅｘａｍｐｌｅ.com" to "ws://example.com:4455",
+        "ws://münchen.de" to "ws://xn--mnchen-3ya.de:4455",
     )
 
     @Test

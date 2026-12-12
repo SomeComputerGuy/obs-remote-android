@@ -5,6 +5,7 @@ import org.junit.Test
 import java.security.InvalidKeyException
 import java.security.KeyStoreException
 import java.security.ProviderException
+import javax.crypto.AEADBadTagException
 class SettingsStoreTest {
     @Test fun badKeyChain() {
         assertTrue(isBadKeyError(InvalidKeyException("x")))
@@ -15,5 +16,14 @@ class SettingsStoreTest {
         assertTrue(isBadKeyError(RuntimeException(InvalidKeyException("x"))))
         assertFalse(isBadKeyError(IllegalStateException("x")))
         assertFalse(isBadKeyError(RuntimeException("x", IllegalArgumentException())))
+    }
+    @Test fun transientKeystoreError() {
+        assertTrue(isTransientKeystoreError(KeyStoreException("x")))
+        assertTrue(isTransientKeystoreError(ProviderException("x")))
+        assertTrue(isTransientKeystoreError(RuntimeException(KeyStoreException("x"))))
+        assertFalse(isTransientKeystoreError(ProviderException("x", InvalidKeyException("y"))))
+        assertFalse(isTransientKeystoreError(AEADBadTagException("x")))
+        assertFalse(isTransientKeystoreError(IllegalArgumentException("x")))
+        assertFalse(isTransientKeystoreError(IllegalStateException("no keystore key")))
     }
 }
