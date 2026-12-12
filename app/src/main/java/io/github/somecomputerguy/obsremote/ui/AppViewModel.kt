@@ -53,6 +53,15 @@ internal fun cleanServerText(text: String): String = text.replace(Regex("[\\s\\p
 
 internal fun intentStillCurrent(captured: Int, current: Int): Boolean = captured == current
 
+internal fun shouldCancelDraftOnClose(savedExists: Boolean): Boolean = savedExists
+
+internal fun shouldRestartPreviewLoop(jobActive: Boolean, previewActiveNow: Boolean): Boolean = jobActive && previewActiveNow
+
+// Bounded join: cancelling the join await returns even when the target job is parked in a
+// blocking call that ignores cancellation, so the caller is never wedged by it.
+internal suspend fun awaitSwitchWithin(job: Job, timeoutMs: Long): Boolean =
+    withTimeoutOrNull(timeoutMs) { job.join() } != null
+
 // A message leaves the queue only when emit() returns, i.e. the collector finished showing it.
 // Cancelling the collector mid-show (backgrounding) throws out of emit() and keeps the message
 // for the next collector; fully shown messages are never replayed. Drops oldest when full.
@@ -158,8 +167,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         _preview.value = null
                         val edited = if (_screen.value == UiScreen.Settings) settingsEdited else setupEdited
                         // A failure of the user's own Save/connect attempt always reaches the form,
-                        // even though typing marked it edited.
+                        // even though typing marked it edited; consuming pendingSave here stops that
+                        // one attempt's flag from applying later background-retry outcomes to edits.
                         val applyToForm = pendingSave || shouldApplyFailureToSetup(_screen.value, edited)
+                        pendingSave = false
                         if (conn.authFailed) {
                             if (applyToForm) setAuthFailure(conn.message)
                             // Only the initial screen (no saved server) takes auth failures back to the form;
@@ -196,19 +207,23 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             manager.events.collect { snackbarQueue.enqueue(it) }
         }
-        // Single serial consumer: conflated channel keeps only the latest queued tap, and each
-        // switch is awaited before the next is sent, so taps reach OBS in tap order.
+        // Conflated channel keeps only the latest queued tap. Each switch runs on IO in its own
+        // job and is bounded-joined: a blocking send parked forever cannot wedge this consumer,
+        // while a normally completing switch still finishes before the next is sent (tap order).
         viewModelScope.launch {
             while (true) {
                 val (name, gen) = sceneSwitches.receive()
                 if (!intentStillCurrent(gen, tapSeq)) continue
-                try {
-                    // ObsClient.request() does a blocking socket send before suspending; keep it off Main.
-                    withContext(Dispatchers.IO) { manager.setProgramScene(name) }
-                } catch (e: CancellationException) { throw e
-                } catch (e: ObsRequestException) { snackbarQueue.enqueue(cleanServerText(e.message ?: string(R.string.obs_rejected)))
-                } catch (e: IllegalStateException) { snackbarQueue.enqueue(cleanServerText(e.message ?: string(R.string.not_connected)))
-                } catch (e: Exception) { snackbarQueue.enqueue(cleanServerText(e.message ?: string(R.string.scene_switch_failed))) }
+                // ObsClient.request() does a blocking socket send before suspending; keep it off Main.
+                val job = viewModelScope.launch(Dispatchers.IO) {
+                    try { manager.setProgramScene(name) }
+                    catch (e: CancellationException) { throw e
+                    } catch (e: ObsRequestException) { snackbarQueue.enqueue(cleanServerText(e.message ?: string(R.string.obs_rejected)))
+                    } catch (e: IllegalStateException) { snackbarQueue.enqueue(cleanServerText(e.message ?: string(R.string.not_connected)))
+                    } catch (e: Exception) { snackbarQueue.enqueue(cleanServerText(e.message ?: string(R.string.scene_switch_failed))) }
+                }
+                // 15s exceeds ObsClient's 10s request timeout, which starts after its blocking send.
+                if (!awaitSwitchWithin(job, 15_000L) && job.isActive) snackbarQueue.enqueue(string(R.string.scene_switch_failed))
             }
         }
         viewModelScope.launch {
@@ -348,10 +363,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun closeSettings() {
-        // Back discards unsaved edits: cancelDraft drops any pending draft and reconnects the saved server.
+        // Back discards unsaved edits only when a saved server exists to fall back to; with none,
+        // the draft is the user's only copy, so keep it (Setup seeds from it) and its retry target.
         pendingSave = false
         viewModelScope.launch {
-            withContext(managerDispatcher) { manager.cancelDraft() }
+            if (shouldCancelDraftOnClose(manager.savedSettings.value != null)) withContext(managerDispatcher) { manager.cancelDraft() }
             val target = manager.savedSettings.value
             if (target == null) {
                 _authError.value = null; _formError.value = null
@@ -481,7 +497,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     delay(backoffMs)
                     if (!published && current) backoffMs = (backoffMs * 2).coerceAtMost(2_000L)
                 }
-            } finally { if (previewJob === loopJob) { previewJob = null; if (previewActive()) startPreviewLoop() } }
+            } finally { if (previewJob === loopJob) { previewJob = null; if (shouldRestartPreviewLoop(isActive, previewActive())) startPreviewLoop() } }
         }
         _previewStale.value = false
         previewJob = loopJob; loopJob.start()

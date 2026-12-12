@@ -63,7 +63,7 @@ fun MainScreen(viewModel: AppViewModel) {
     val previewStale by viewModel.previewStale.collectAsStateWithLifecycle()
     val gridState = rememberLazyGridState()
     val host = (draft ?: saved)?.url?.let(::hostOfUrl)
-    val texts = mainStatusTexts(connection, shouldBeConnected, (draft ?: saved) != null, scenesLoaded, previewStale)
+    val texts = mainStatusTexts(connection, shouldBeConnected, (draft ?: saved) != null, scenesLoaded, previewStale, (draft ?: saved)?.passwordUnreadable == true)
     val statusText = when (texts.status) {
         StatusKind.Connecting -> stringResource(R.string.status_connecting)
         StatusKind.Connected ->
@@ -140,6 +140,17 @@ fun MainScreen(viewModel: AppViewModel) {
                             maxLines = 3, overflow = TextOverflow.Ellipsis,
                         )
                         TextButton(onClick = { viewModel.retry() }, Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.retry)) }
+                        TextButton(onClick = { viewModel.openSettings() }, Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.settings)) }
+                    }
+                }
+            }
+            if (texts.passwordUnreadableBanner) {
+                Surface(color = MaterialTheme.colorScheme.errorContainer) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            stringResource(R.string.password_unreadable), style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.weight(1f),
+                        )
                         TextButton(onClick = { viewModel.openSettings() }, Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.settings)) }
                     }
                 }
@@ -271,6 +282,7 @@ internal data class MainStatusTexts(
     val banner: BannerKind,
     val bannerDetail: String?,
     val userDisconnected: Boolean,
+    val passwordUnreadableBanner: Boolean,
     val empty: PlaceholderKind,
     val preview: PlaceholderKind,
 )
@@ -281,6 +293,7 @@ internal fun mainStatusTexts(
     hasTarget: Boolean,
     scenesLoaded: Boolean,
     previewStale: Boolean,
+    passwordUnreadable: Boolean = false,
 ): MainStatusTexts {
     val status = when (connection) {
         is ConnectionState.Connecting -> StatusKind.Connecting
@@ -288,9 +301,13 @@ internal fun mainStatusTexts(
         is ConnectionState.Failed -> StatusKind.CantConnect
         is ConnectionState.Disconnected -> if (shouldBeConnected) StatusKind.Reconnecting else StatusKind.NotConnected
     }
-    val banner = when (connection) {
-        is ConnectionState.Failed -> if (connection.authFailed) BannerKind.None else BannerKind.FailedDetail
-        is ConnectionState.Disconnected -> if (shouldBeConnected) BannerKind.NotConnected else BannerKind.None
+    // An unreadable saved password can never connect (manualRetry is a no-op for it), so Main
+    // shows its own banner instead of the user-disconnected Connect banner.
+    val unreadableBanner = passwordUnreadable && connection is ConnectionState.Disconnected
+    val banner = when {
+        unreadableBanner -> BannerKind.None
+        connection is ConnectionState.Failed -> BannerKind.FailedDetail
+        connection is ConnectionState.Disconnected && shouldBeConnected -> BannerKind.NotConnected
         else -> BannerKind.None
     }
     val connected = connection is ConnectionState.Connected
@@ -298,7 +315,8 @@ internal fun mainStatusTexts(
         status = status,
         banner = banner,
         bannerDetail = (connection as? ConnectionState.Failed)?.takeIf { banner == BannerKind.FailedDetail }?.message,
-        userDisconnected = !shouldBeConnected && hasTarget && connection is ConnectionState.Disconnected,
+        userDisconnected = !unreadableBanner && !shouldBeConnected && hasTarget && connection is ConnectionState.Disconnected,
+        passwordUnreadableBanner = unreadableBanner,
         empty = when {
             connected && !scenesLoaded -> PlaceholderKind.LoadingScenes
             connected -> PlaceholderKind.NoScenes
