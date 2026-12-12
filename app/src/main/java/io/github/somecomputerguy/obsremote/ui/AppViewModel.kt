@@ -38,6 +38,13 @@ private fun sampledPixels(srcWidth: Int, srcHeight: Int, sample: Int): Long =
 
 internal fun cleanServerText(text: String): String = text.replace(Regex("[\\s\\p{C}]+"), " ").trim().take(200)
 
+// Non-suspending enqueue: drops the oldest queued message when full so a producer never parks behind a stopped collector.
+internal fun enqueueSnackbar(channel: Channel<String>, message: String) {
+    if (channel.trySend(message).isSuccess) return
+    channel.tryReceive()
+    channel.trySend(message)
+}
+
 class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val manager: ConnectionManager = ConnectionManager.get(application)
     // Placeholder only: MainActivity shows no screen until settingsLoaded, and the collector below decides on that first true.
@@ -127,7 +134,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch {
-            manager.events.collect { _snackbar.send(it) }
+            manager.events.collect { enqueueSnackbar(_snackbar, it) }
         }
         viewModelScope.launch {
             var prev = _screen.value
@@ -209,6 +216,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun disconnect() {
+        _formError.value = null
         manager.disconnectByUser()
     }
 
@@ -271,9 +279,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearAuthError() { _authError.value = null }
 
-    fun reportNotificationDenied() { viewModelScope.launch { _snackbar.send(string(R.string.notification_denied)) } }
+    fun reportNotificationDenied() { enqueueSnackbar(_snackbar, string(R.string.notification_denied)) }
 
-    fun requeueSnackbar(message: String) { viewModelScope.launch { _snackbar.send(message) } }
+    fun requeueSnackbar(message: String) { enqueueSnackbar(_snackbar, message) }
 
     fun reportPreviewWidth(px: Int) {
         previewWidthPx = previewRequestWidth(px, previewWidthPx)
@@ -283,11 +291,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         sceneSwitchJob?.cancel()
         sceneSwitchJob = viewModelScope.launch {
             try {
-                manager.setProgramScene(name)
+                // ObsClient.request() does a blocking socket send before suspending; keep it off Main.
+                withContext(Dispatchers.IO) { manager.setProgramScene(name) }
             } catch (e: CancellationException) { throw e
-            } catch (e: ObsRequestException) { _snackbar.send(cleanServerText(e.message ?: string(R.string.obs_rejected)))
-            } catch (e: IllegalStateException) { _snackbar.send(cleanServerText(e.message ?: string(R.string.not_connected)))
-            } catch (e: Exception) { _snackbar.send(cleanServerText(e.message ?: string(R.string.scene_switch_failed))) }
+            } catch (e: ObsRequestException) { enqueueSnackbar(_snackbar, cleanServerText(e.message ?: string(R.string.obs_rejected)))
+            } catch (e: IllegalStateException) { enqueueSnackbar(_snackbar, cleanServerText(e.message ?: string(R.string.not_connected)))
+            } catch (e: Exception) { enqueueSnackbar(_snackbar, cleanServerText(e.message ?: string(R.string.scene_switch_failed))) }
         }
     }
 
@@ -319,7 +328,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             var lastGoodAt = System.nanoTime()
             var unavailableAnnounced = false
             try {
-                withContext(NonCancellable) { old?.join() }
+                // Bounded join: a predecessor parked in screenshot()'s blocking send cannot be
+                // cancelled; waiting unbounded would strand this loop. Identity checks below
+                // stop a stale predecessor publishing after this loop takes over.
+                withTimeoutOrNull(500L) { old?.join() }
                 while (isActive && previewJob === loopJob && previewActive()) {
                     val width = previewWidthPx
                     val frame = withContext(Dispatchers.Default) {
@@ -340,7 +352,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         backoffMs = 100L; lastGoodAt = System.nanoTime(); _previewStale.value = false; unavailableAnnounced = false
                     } else if (scene != null && current && (System.nanoTime() - lastGoodAt) / 1_000_000 >= 3_000L) {
                         _previewStale.value = true
-                        if (_preview.value == null && !unavailableAnnounced && _snackbar.trySend(string(R.string.no_preview)).isSuccess) unavailableAnnounced = true
+                        if (_preview.value == null && !unavailableAnnounced) { enqueueSnackbar(_snackbar, string(R.string.no_preview)); unavailableAnnounced = true }
                     }
                     delay(backoffMs)
                     if (!published && current) backoffMs = (backoffMs * 2).coerceAtMost(2_000L)

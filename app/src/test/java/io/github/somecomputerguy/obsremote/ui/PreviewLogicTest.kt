@@ -1,5 +1,7 @@
 package io.github.somecomputerguy.obsremote.ui
 
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -51,5 +53,16 @@ class PreviewLogicTest {
         assertTrue(isPasswordAuthError("Wrong password"))
         assertTrue(isPasswordAuthError("Password required"))
         assertTrue(!isPasswordAuthError("wrong password"))
+    }
+
+    @Test fun enqueueSnackbarDropsOldestWhenBufferFull() = runBlocking {
+        val ch = Channel<String>(2)
+        enqueueSnackbar(ch, "a")
+        enqueueSnackbar(ch, "b")
+        enqueueSnackbar(ch, "c")
+        assertEquals("b", ch.receive())
+        assertEquals("c", ch.receive())
+        enqueueSnackbar(ch, "d")
+        assertEquals("d", ch.receive())
     }
 }
