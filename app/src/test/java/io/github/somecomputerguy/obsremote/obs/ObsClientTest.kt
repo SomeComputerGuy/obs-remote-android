@@ -331,6 +331,19 @@ class ObsClientTest {
     }
 
     @Test
+    fun passwordSetButServerAsksNoAuthFailsWithoutIdentify() = runBlocking {
+        val fake = FakeObs(authRequired = false)
+        val client = newClient()
+        client.connect(startServer(fake), "testpassword")
+        val failed = awaitFailed(client)
+        assertTrue(failed.authFailed)
+        assertEquals("Server did not ask for a password", failed.message)
+        assertNull(fake.identify)
+        assertEquals(SceneState(), client.scenes.value)
+        assertFalse(client.initialLoadComplete.value)
+    }
+
+    @Test
     fun eventsUpdateScenes() = runBlocking {
         val fake = FakeObs()
         val client = newClient()
