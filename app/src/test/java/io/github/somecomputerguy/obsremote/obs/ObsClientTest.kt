@@ -63,6 +63,7 @@ private class FakeObs(
     var omitSetRequestStatus: Boolean = false,
     var setFailComment: String? = null, var omitSceneListData: Boolean = false, var identifyBeforeHello: Boolean = false,
     var nullScenesResponse: Boolean = false, var authenticationRaw: String? = null,
+    var holdAllSceneListResponses: Boolean = false,
 ) : WebSocketListener() {
     @Volatile var socket: WebSocket? = null
     @Volatile var identify: JSONObject? = null
@@ -75,7 +76,8 @@ private class FakeObs(
     val sceneListReceived = CompletableDeferred<Unit>()
     val secondSceneListReceived = CompletableDeferred<Unit>()
     @Volatile var sceneListRequests = 0; @Volatile var sceneListBeforeIdentify = false
-    @Volatile private var heldSceneList: (() -> Unit)? = null
+    @Volatile var heldSceneListCount = 0
+    private val heldSceneLists = mutableListOf<() -> Unit>()
 
     override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
         closedReceived.complete(Unit)
@@ -160,8 +162,9 @@ private class FakeObs(
                         .put("currentProgramSceneName", programScene ?: JSONObject.NULL)
                         .put("scenes", if (nullScenesResponse) JSONObject.NULL else sceneArray(scenes))
                     val sendResp = { respond(ws, type, id, data = resp) }
-                    if (holdSceneListResponse && sceneListRequests == 1) {
-                        heldSceneList = sendResp
+                    if (holdAllSceneListResponses || (holdSceneListResponse && sceneListRequests == 1)) {
+                        synchronized(heldSceneLists) { heldSceneLists += sendResp }
+                        heldSceneListCount++
                         sceneListReceived.complete(Unit)
                     } else {
                         sendResp()
@@ -200,8 +203,7 @@ private class FakeObs(
     }
 
     fun releaseHeldSceneList() {
-        val held = heldSceneList
-        heldSceneList = null
+        val held = synchronized(heldSceneLists) { if (heldSceneLists.isEmpty()) null else heldSceneLists.removeAt(0) }
         held?.invoke()
     }
 
@@ -976,5 +978,41 @@ class ObsClientTest {
         val fake2 = FakeObs(scenes = emptyList(), programScene = null); val client2 = newClient()
         client2.connect(startServer(fake2), "testpassword"); awaitConnected(client2)
         withTimeout(5_000) { client2.initialLoadComplete.first { it } }; assertEquals(SceneState(), client2.scenes.value)
+    }
+
+    @Test fun initialFailureAfterCollectionPauseStillFails() = runBlocking {
+        val fake = FakeObs(holdSceneListResponse = true); val client = newClient()
+        client.connect(startServer(fake), "testpassword"); awaitConnected(client)
+        withTimeout(5_000) { fake.sceneListReceived.await() }
+        fake.sendEvent("CurrentProgramSceneChanged", JSONObject().put("sceneName", "Scene C"))
+        awaitScenes(client) { it.programScene == "Scene C" }
+        fake.sendEvent("CurrentSceneCollectionChanging", JSONObject().put("sceneCollectionName", "New"))
+        assertEquals(SceneState(), awaitScenes(client) { it == SceneState() })
+        fake.failNextSceneLists = 1
+        fake.releaseHeldSceneList()
+        kotlinx.coroutines.delay(700) // stale-retry delay is 150ms: the paused attempt has run and parked on the wake
+        fake.sendEvent("CurrentSceneCollectionChanged", JSONObject().put("sceneCollectionName", "New"))
+        val failed = awaitFailed(client)
+        assertFalse(failed.authFailed)
+        assertTrue(failed.message.startsWith("Couldn't load the scene list:"))
+        assertFalse(client.initialLoadComplete.value)
+    }
+
+    @Test fun rapidSceneChangesBeyondStaleCapStillLoad() = runBlocking {
+        val fake = FakeObs(holdAllSceneListResponses = true, programScene = "Scene C"); val client = newClient()
+        client.connect(startServer(fake), "testpassword"); awaitConnected(client)
+        repeat(22) { i ->
+            withTimeout(5_000) { while (fake.heldSceneListCount < i + 1) kotlinx.coroutines.delay(10) }
+            fake.sendEvent("CurrentProgramSceneChanged", JSONObject().put("sceneName", "Scene C"))
+            fake.releaseHeldSceneList()
+            withTimeout(5_000) { while (fake.sceneListRequests < i + 2) kotlinx.coroutines.delay(10) }
+        }
+        withTimeout(5_000) { while (fake.heldSceneListCount < 23) kotlinx.coroutines.delay(10) }
+        fake.releaseHeldSceneList()
+        withTimeout(5_000) { client.initialLoadComplete.first { it } }
+        assertEquals(ConnectionState.Connected, client.connection.value)
+        assertEquals(listOf("Scene C", "Scene B", "Scene A"), client.scenes.value.scenes)
+        assertEquals("Scene C", client.scenes.value.programScene)
+        assertTrue(fake.sceneListRequests > 20)
     }
 }

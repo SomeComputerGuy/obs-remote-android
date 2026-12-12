@@ -254,9 +254,11 @@ class ObsClient(
             val topJob = currentCoroutineContext()[Job]
             synchronized(lock) { if (refreshJob === topJob) refreshWake = wake }
             val initial = synchronized(lock) { refreshInitial }
+            var success = false
             try {
                 refreshScenes(gen, if (initial) initialLoadTimeoutMs else requestTimeoutMs)
                 failures = 0
+                success = true
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -265,6 +267,11 @@ class ObsClient(
                 }
                 if (initial && !stale && !paused) {
                     failInitialLoad(gen, e)
+                } else if (!stale && paused) {
+                    // Collection switch in progress: not a failure, and the initial flag must survive it.
+                    val myJob = currentCoroutineContext()[Job]
+                    synchronized(lock) { if (refreshJob === myJob) refreshDirty = true }
+                    try { withTimeout(1_000L) { wake.await() } } catch (e: TimeoutCancellationException) { }
                 } else if (!stale) {
                     failures++
                     val myJob = currentCoroutineContext()[Job]
@@ -277,11 +284,15 @@ class ObsClient(
             val again = synchronized(lock) {
                 if (refreshJob !== myJob || gen != generation) {
                     false
-                } else {
+                } else if (terminalLatch) {
+                    refreshJob = null
+                    refreshDirty = false
                     refreshInitial = false
-                    if (terminalLatch || !refreshDirty) {
+                    false
+                } else {
+                    if (success) refreshInitial = false
+                    if (!refreshDirty && !refreshInitial) {
                         refreshJob = null
-                        refreshDirty = false
                         false
                     } else {
                         refreshDirty = false
@@ -309,7 +320,6 @@ class ObsClient(
     }
 
     private suspend fun refreshScenes(gen: Int, timeoutMs: Long) {
-        var attempts = 0
         while (true) {
             val versionAtRequest = synchronized(lock) {
                 if (gen != generation || terminalLatch) throw CancellationException("Stale connection")
@@ -332,7 +342,7 @@ class ObsClient(
                 }
             }
             if (done) return
-            if (++attempts >= 20) throw ObsRequestException(-1, "Scene list kept changing")
+            // Stale reply (an event arrived mid-request) is not a failure: retry until the version holds still.
             delay(150)
         }
     }
