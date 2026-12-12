@@ -1,4 +1,6 @@
 package io.github.somecomputerguy.obsremote.ui
+import android.Manifest
+import android.content.pm.PackageManager
 import android.util.Size
 import androidx.activity.compose.BackHandler
 import androidx.camera.core.*
@@ -6,6 +8,7 @@ import androidx.camera.core.resolutionselector.*
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -29,7 +32,7 @@ import java.util.concurrent.*
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.*
 @Composable
-fun QrScanScreen(onResult: (ConnectionSettings) -> Unit, onClose: () -> Unit, onError: () -> Unit = onClose) {
+fun QrScanScreen(onResult: (ConnectionSettings) -> Unit, onClose: () -> Unit, onError: (Boolean) -> Unit = { onClose() }) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
     val main = remember(context) { ContextCompat.getMainExecutor(context) }
@@ -60,19 +63,20 @@ fun QrScanScreen(onResult: (ConnectionSettings) -> Unit, onClose: () -> Unit, on
     fun bindCamera() {
         val p = provider.value ?: return
         try { p.unbindAll(); p.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis) }
-        catch (e: Exception) { onError() }
+        catch (e: Exception) { onError(false) }
     }
     DisposableEffect(executor) { onDispose { closed.set(true); provider.value?.unbindAll(); executor.shutdown() } }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { provider.value?.unbindAll() }
     LifecycleEventEffect(Lifecycle.Event.ON_START) { if (provider.value != null) bindCamera() }
     LaunchedEffect(Unit) {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) { onError(true); return@LaunchedEffect }
         val p = try {
             val future = ProcessCameraProvider.getInstance(context)
             suspendCancellableCoroutine<ProcessCameraProvider> { cont ->
                 future.addListener({ try { cont.resume(future.get()) } catch (e: Exception) { if (cont.isActive) cont.resumeWithException(e) } }, main) }
         } catch (e: kotlinx.coroutines.CancellationException) { throw e
         } catch (e: Exception) { null }
-        if (p == null) { onError(); return@LaunchedEffect }
+        if (p == null) { onError(false); return@LaunchedEffect }
         provider.value = p
         if (owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) bindCamera()
     }
@@ -81,8 +85,8 @@ fun QrScanScreen(onResult: (ConnectionSettings) -> Unit, onClose: () -> Unit, on
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
         Column(Modifier.align(Alignment.TopCenter).fillMaxWidth().systemBarsPadding().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(stringResource(R.string.scan_qr_hint), color = Color.White)
-            if (notObs > 0) Text(stringResource(R.string.not_obs_code), color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 12.dp))
+            Text(stringResource(R.string.scan_qr_hint), color = Color.White, modifier = Modifier.background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(8.dp)).padding(horizontal = 12.dp, vertical = 8.dp))
+            if (notObs > 0) Text(stringResource(R.string.not_obs_code), color = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.padding(top = 12.dp).background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.9f), RoundedCornerShape(8.dp)).padding(horizontal = 12.dp, vertical = 8.dp))
         }
         Button(onClick = { closed.set(true); provider.value?.unbindAll(); onClose() }, modifier = Modifier.align(Alignment.BottomCenter).systemBarsPadding().padding(24.dp)) { Text(stringResource(R.string.cancel)) }
     }

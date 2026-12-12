@@ -60,6 +60,7 @@ fun SetupScreen(viewModel: AppViewModel) {
     var showScanner by rememberSaveable { mutableStateOf(false) }
     var cameraError by rememberSaveable { mutableStateOf<String?>(null) }
     val cameraNeeded = stringResource(R.string.camera_permission_needed)
+    val cameraUnavailable = stringResource(R.string.camera_unavailable)
     val context = LocalContext.current
     val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) { cameraError = null; showScanner = true } else cameraError = cameraNeeded
@@ -74,9 +75,17 @@ fun SetupScreen(viewModel: AppViewModel) {
         if (normalized == null) addressError = invalidAddress
         else { addressError = null; viewModel.connectFromSetup(normalized, password) }
     }
-    BackHandler(enabled = canReturn) { viewModel.cancelSetup() }
+    BackHandler(enabled = canReturn && !showScanner) { viewModel.cancelSetup() }
     val columnModifier = Modifier.fillMaxSize().systemBarsPadding().imePadding()
         .verticalScroll(rememberScrollState()).padding(24.dp)
+    if (showScanner) {
+        QrScanScreen(
+            onResult = { s -> showScanner = false; viewModel.setSetupAddress(s.url); viewModel.setSetupPassword(s.password); addressError = null; viewModel.connectFromSetup(s.url, s.password) },
+            onClose = { showScanner = false },
+            onError = { permissionDenied -> showScanner = false; cameraError = if (permissionDenied) cameraNeeded else cameraUnavailable },
+        )
+        return
+    }
     Column(columnModifier) {
         Text(stringResource(R.string.setup_title), style = MaterialTheme.typography.headlineMedium)
         Text(
@@ -151,9 +160,4 @@ fun SetupScreen(viewModel: AppViewModel) {
             },
         )
     }
-    if (showScanner) QrScanScreen(
-        onResult = { s -> showScanner = false; viewModel.setSetupAddress(s.url); viewModel.setSetupPassword(s.password); addressError = null; viewModel.connectFromSetup(s.url, s.password) },
-        onClose = { showScanner = false },
-        onError = { showScanner = false; cameraError = cameraNeeded },
-    )
 }
