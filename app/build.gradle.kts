@@ -18,6 +18,7 @@ require(vMinor in 0..99 && vPatch in 0..99 && vMajor in 0..209999) {
     "obsr.version minor/patch must be 0..99 and versionCode < 2100000000 (got '$obsrVersion')"
 }
 val obsrVersionCode = vMajor * 10000 + vMinor * 100 + vPatch
+require(obsrVersionCode >= 1) { "obsr.version must be > 0.0.0 so versionCode >= 1 (got '$obsrVersion')" }
 
 android {
     namespace = "io.github.somecomputerguy.obsremote"
