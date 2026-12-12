@@ -44,7 +44,23 @@ class ConnectionManagerLogicTest {
         val shown = hostOfUrl("ws://user:secret@obs.example.com:8080")
         assertEquals("obs.example.com:8080", shown); assertFalse(shown.contains("secret")); assertFalse(shown.contains("user"))
         assertEquals("unknown host", hostOfUrl("ws://:4455")); assertEquals("unknown host", hostOfUrl("plain"))
+        assertEquals("unknown host", hostOfUrl("//obs.example.com:4455"))
         assertEquals("unknown host", hostOfUrl("ws://exa mple.com")); assertEquals("unknown host", hostOfUrl(""))
+    }
+    @Test fun draftValidatedNeedsConnectedAndLoaded() {
+        assertTrue(draftValidated(ConnectionState.Connected, true))
+        assertFalse(draftValidated(ConnectionState.Connected, false))
+        assertFalse(draftValidated(ConnectionState.Connecting, true))
+        assertFalse(draftValidated(ConnectionState.Failed("x", false), true))
+        assertFalse(draftValidated(ConnectionState.Disconnected, true))
+    }
+    @Test fun authFailureAppliesOnlyWhileStillCurrent() {
+        val auth = ConnectionState.Failed("Wrong password", true)
+        assertTrue(authFailureApplies(auth, auth))
+        assertFalse(authFailureApplies(auth, ConnectionState.Connecting))
+        assertFalse(authFailureApplies(auth, ConnectionState.Connected))
+        assertFalse(authFailureApplies(ConnectionState.Failed("x", false), ConnectionState.Failed("x", false)))
+        assertFalse(authFailureApplies(ConnectionState.Disconnected, ConnectionState.Disconnected))
     }
     @Test fun retryStillValidRejectsAbandonedDraft() {
         val draft = ConnectionSettings("ws://b:4455", "pw")

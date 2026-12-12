@@ -10,10 +10,12 @@ class ConnectionService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var manager: ConnectionManager
     private var lastText: String? = null
+    private var startGen = -1
     override fun onBind(intent: Intent?): IBinder? = null
     override fun onCreate() {
         super.onCreate()
         manager = ConnectionManager.get(applicationContext)
+        startGen = manager.generationSnapshot()
         createChannel()
         val text = currentText()
         startForegroundWith(buildNotification(text), text)
@@ -23,25 +25,33 @@ class ConnectionService : Service() {
         scope.launch { manager.savedSettings.collect { refresh() } }
     }
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_DISCONNECT) { manager.disconnectByUser(); stopSelf() }
-        else { val text = currentText(); startForegroundWith(buildNotification(text), text); if (!manager.shouldBeConnected.value) stopSelf() }
+        startGen = manager.generationSnapshot()
+        if (intent?.action == ACTION_DISCONNECT) {
+            val gen = intent.getIntExtra(EXTRA_CONNECT_GEN, -1)
+            if (gen < 0 || gen == manager.generationSnapshot()) { manager.disconnectByUser(); stopSelf(startId); return START_NOT_STICKY }
+        }
+        val text = currentText(); startForegroundWith(buildNotification(text), text)
+        if (!manager.shouldBeConnected.value) stopSelf(startId)
         return START_NOT_STICKY
     }
     override fun onDestroy() {
-        manager.onServiceDestroyed()
         scope.cancel()
+        manager.onServiceDestroyed(startGen)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) stopForeground(STOP_FOREGROUND_REMOVE)
         else @Suppress("DEPRECATION") stopForeground(true)
         super.onDestroy()
     }
     private fun currentText(): String = notificationLine(manager.currentHost(), manager.scenes.value.programScene, manager.connection.value)
     private fun refresh() {
-        val text = currentText()
-        val nm = getSystemService(NotificationManager::class.java)
-        val shown = nm?.activeNotifications?.any { it.id == NOTIFICATION_ID } == true
-        if (text == lastText && shown) return
-        if (shown) { lastText = text; nm.notify(NOTIFICATION_ID, buildNotification(text)) }
-        else startForegroundWith(buildNotification(text), text)
+        try {
+            if (!manager.shouldBeConnected.value) return
+            val text = currentText()
+            if (text == lastText) return
+            val nm = getSystemService(NotificationManager::class.java)
+            val shown = nm?.activeNotifications?.any { it.id == NOTIFICATION_ID } == true
+            if (shown) { lastText = text; nm.notify(NOTIFICATION_ID, buildNotification(text)) }
+            else startForegroundWith(buildNotification(text), text)
+        } catch (e: Exception) { }
     }
     private fun startForegroundWith(notification: Notification, text: String) {
         lastText = text
@@ -52,7 +62,7 @@ class ConnectionService : Service() {
     private fun buildNotification(text: String): Notification {
         val openIntent = Intent(this, MainActivity::class.java).apply { flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP }
         val openPi = PendingIntent.getActivity(this, 0, openIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val disconnectPi = PendingIntent.getService(this, 1, Intent(this, ConnectionService::class.java).setAction(ACTION_DISCONNECT), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val disconnectPi = PendingIntent.getService(this, 1, Intent(this, ConnectionService::class.java).setAction(ACTION_DISCONNECT).putExtra(EXTRA_CONNECT_GEN, manager.generationSnapshot()), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val builder = Notification.Builder(this, CHANNEL_ID).setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(text).setContentIntent(openPi).setOngoing(true)
             .addAction(Notification.Action.Builder(Icon.createWithResource(this, R.drawable.ic_notification), getString(R.string.disconnect), disconnectPi).build())
@@ -66,6 +76,7 @@ class ConnectionService : Service() {
     }
     companion object {
         const val ACTION_DISCONNECT = "io.github.somecomputerguy.obsremote.action.DISCONNECT"
+        private const val EXTRA_CONNECT_GEN = "io.github.somecomputerguy.obsremote.extra.CONNECT_GEN"
         private const val CHANNEL_ID = "connection"
         private const val NOTIFICATION_ID = 1
     }
