@@ -74,6 +74,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var enteredForegroundOnce = false
     private var wasStopped = false
     private var lastProgramScene: String? = null
+    private var setupEdited = false
 
     init {
         viewModelScope.launch {
@@ -152,15 +153,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun seedSetupForm() {
+        setupEdited = false
         _setupVisit.value += 1
         val s = manager.draft.value ?: manager.savedSettings.value
         _setupAddress.value = s?.url ?: ""
         _setupPassword.value = s?.password ?: ""
     }
 
-    fun setSetupAddress(value: String) { _setupAddress.value = value; _formError.value = null }
+    fun setSetupAddress(value: String) { setupEdited = true; _setupAddress.value = value; _formError.value = null }
 
-    fun setSetupPassword(value: String) { _setupPassword.value = value; clearAuthError(); _formError.value = null }
+    fun setSetupPassword(value: String) { setupEdited = true; _setupPassword.value = value; clearAuthError(); _formError.value = null }
 
     private fun consumeAutoEnsure() { enteredForegroundOnce = true; wasStopped = false }
 
@@ -248,9 +250,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _authError.value = null; _formError.value = null
         _preview.value = null
         previewJob?.cancel()
-        manager.forget()
+        val job = manager.forget()
         seedSetupForm()
         _screen.value = UiScreen.Setup
+        viewModelScope.launch {
+            job.join()
+            val target = manager.draft.value ?: manager.savedSettings.value
+            if (target != null && _screen.value == UiScreen.Setup) {
+                if (!setupEdited) seedSetupForm()
+                if (target.passwordUnreadable && _setupPassword.value.isEmpty()) {
+                    _authError.value = string(R.string.password_unreadable); _formError.value = null
+                }
+            }
+        }
     }
 
     fun retry() {
