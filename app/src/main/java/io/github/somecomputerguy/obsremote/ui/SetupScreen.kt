@@ -39,11 +39,13 @@ import io.github.somecomputerguy.obsremote.data.ObsUrl
 @Composable
 fun SetupScreen(viewModel: AppViewModel) {
     val saved by viewModel.savedSettings.collectAsStateWithLifecycle()
+    val draft by viewModel.draft.collectAsStateWithLifecycle()
+    val initial = draft ?: saved
     val authError by viewModel.authError.collectAsStateWithLifecycle()
-    var address by rememberSaveable(saved?.url) { mutableStateOf(saved?.url ?: "") }
-    var password by rememberSaveable(saved?.password) { mutableStateOf(saved?.password ?: "") }
+    var address by rememberSaveable(initial?.url) { mutableStateOf(initial?.url ?: "") }
+    var password by rememberSaveable(initial?.password) { mutableStateOf(initial?.password ?: "") }
     var showPassword by rememberSaveable { mutableStateOf(false) }
-    var addressError by rememberSaveable(saved?.url, saved?.password) { mutableStateOf<String?>(null) }
+    var addressError by rememberSaveable(initial?.url, initial?.password) { mutableStateOf<String?>(null) }
     var showForgetConfirm by remember { mutableStateOf(false) }
     val invalidAddress = stringResource(R.string.invalid_address)
     val onConnect = {
