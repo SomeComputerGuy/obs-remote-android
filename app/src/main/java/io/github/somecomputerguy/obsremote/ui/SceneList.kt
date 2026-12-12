@@ -94,6 +94,14 @@ fun SceneList(
     val listState = rememberLazyListState()
 
     LazyColumn(state = listState, modifier = modifier) {
+        item {
+            Text(
+                stringResource(R.string.scene_list_hold_hint),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            )
+        }
         itemsIndexed(scenes, key = { _, name -> name }) { index, name ->
             val isProgram = name == programScene
             val isDragging = draggingName == name
@@ -103,7 +111,6 @@ fun SceneList(
             val switchLabel = stringResource(R.string.scene_switch_action)
             val moveUpLabel = stringResource(R.string.scene_move_up)
             val moveDownLabel = stringResource(R.string.scene_move_down)
-            val reorderCd = stringResource(R.string.reorder_handle_cd)
             var holdProgress by remember(name) { mutableFloatStateOf(0f) }
             val haptic = LocalHapticFeedback.current
             val latestOnSceneClick by rememberUpdatedState(onSceneClick)
@@ -347,7 +354,7 @@ fun SceneList(
                     ) {
                         Icon(
                             Icons.Default.Menu,
-                            contentDescription = reorderCd,
+                            contentDescription = null,
                             tint = if (isProgram) {
                                 MaterialTheme.colorScheme.onPrimaryContainer
                             } else {

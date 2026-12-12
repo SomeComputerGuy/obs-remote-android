@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="scene_list_hold_hint">Press and hold a scene to switch</string>
+</resources>
