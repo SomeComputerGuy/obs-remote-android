@@ -59,6 +59,7 @@ class ObsClient(
     private var malformedStreak = 0
     private val pending = ConcurrentHashMap<String, Pair<Int, CompletableDeferred<JSONObject>>>()
     private var rawSceneNames: Map<String, String> = emptyMap()
+    private var programRawName: String? = null
 
     fun connect(url: String, password: String) {
         val gen: Int
@@ -357,7 +358,8 @@ class ObsClient(
                     gen != generation || terminalLatch -> true
                     eventVersion == versionAtRequest -> {
                         _scenes.value = snapshot
-                        rawSceneNames += rawWithProgram
+                        rawSceneNames = rawWithProgram
+                        programRawName = programRaw
                         _initialLoadComplete.value = true
                         true
                     }
@@ -373,6 +375,7 @@ class ObsClient(
     private fun clearScenesLocked() {
         _scenes.value = SceneState()
         rawSceneNames = emptyMap()
+        programRawName = null
         _initialLoadComplete.value = false
     }
 
@@ -590,13 +593,16 @@ class ObsClient(
                         eventVersion++
                         _scenes.update { it.copy(programScene = display) }
                         rawSceneNames += display to raw
+                        programRawName = raw
                     }
                 }
                 "SceneListChanged" -> {
                     if (parsedScenes != null) {
                         eventVersion++
-                        _scenes.update { it.copy(scenes = parsedScenes.first) }
-                        rawSceneNames += parsedScenes.second
+                        val progRaw = programRawName
+                        val progDisplay = progRaw?.let { uniqueDisplayName(it, parsedScenes.second) }
+                        rawSceneNames = if (progRaw != null && progDisplay != null) parsedScenes.second + (progDisplay to progRaw) else parsedScenes.second
+                        _scenes.update { it.copy(scenes = parsedScenes.first, programScene = progDisplay ?: it.programScene) }
                     }
                 }
                 "CurrentSceneCollectionChanging" -> {
