@@ -32,6 +32,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -58,7 +59,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import io.github.somecomputerguy.obsremote.R
-import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private const val HOLD_TICK_MS = 16L
 
@@ -72,6 +75,14 @@ internal fun moveScene(list: List<String>, from: Int, to: Int): List<String> {
     copy.add(safeTo, item)
     return copy
 }
+
+internal fun canCommitHold(
+    secondFingerDown: Boolean,
+    withinSlop: Boolean,
+    scrollInProgress: Boolean,
+    dragging: Boolean,
+    alreadyCommitted: Boolean,
+): Boolean = !secondFingerDown && withinSlop && !scrollInProgress && !dragging && !alreadyCommitted
 
 @Composable
 fun SceneList(
@@ -126,6 +137,7 @@ fun SceneList(
             val moveDownLabel = stringResource(R.string.scene_move_down)
             var holdProgress by remember(name) { mutableFloatStateOf(0f) }
             val haptic = LocalHapticFeedback.current
+            val gestureScope = rememberCoroutineScope()
             val latestOnSceneClick by rememberUpdatedState(onSceneClick)
             val focusSource = remember { MutableInteractionSource() }
             val rowFocused by focusSource.collectIsFocusedAsState()
@@ -216,6 +228,32 @@ fun SceneList(
                                         latestOnSceneClick(name)
                                     }
 
+                                    var lastChange = down
+                                    var secondFingerSeen = false
+                                    var gestureInvalid = false
+                                    var holdTimer: Job? = null
+                                    if (holdMs > 0L) {
+                                        holdTimer = gestureScope.launch {
+                                            while (true) {
+                                                delay(HOLD_TICK_MS)
+                                                if (gestureInvalid || committed) break
+                                                val elapsed = SystemClock.uptimeMillis() - startMs
+                                                if (elapsed >= holdMs) {
+                                                    if (lastChange.pressed && canCommitHold(
+                                                            secondFingerSeen,
+                                                            (lastChange.position - startPos).getDistance() <= slopLimit,
+                                                            listState.isScrollInProgress,
+                                                            draggingName != null,
+                                                            committed,
+                                                        )
+                                                    ) commit()
+                                                    break
+                                                }
+                                                holdProgress = (elapsed.toFloat() / holdMs).coerceIn(0f, 1f)
+                                            }
+                                        }
+                                    }
+
                                     try {
                                         while (true) {
                                             if (committed) {
@@ -244,45 +282,30 @@ fun SceneList(
                                                 continue
                                             }
                                             if (listState.isScrollInProgress || draggingName != null) break
-                                            val elapsedBeforeWait =
-                                                (SystemClock.uptimeMillis() - startMs).coerceAtLeast(0L)
-                                            val remaining = holdMs - elapsedBeforeWait
-                                            if (remaining <= 0L) {
-                                                commit()
-                                                continue
-                                            }
-                                            val event = withTimeoutOrNull(minOf(remaining, HOLD_TICK_MS)) {
-                                                awaitPointerEvent()
-                                            }
-                                            if (event == null) {
-                                                if (listState.isScrollInProgress || draggingName != null) break
-                                                val elapsed = SystemClock.uptimeMillis() - startMs
-                                                if (elapsed >= holdMs) {
-                                                    commit()
-                                                } else {
-                                                    holdProgress =
-                                                        (elapsed.toFloat() / holdMs).coerceIn(0f, 1f)
-                                                }
-                                                continue
-                                            }
+                                            val event = awaitPointerEvent()
                                             val change = event.changes.firstOrNull { it.id == down.id }
                                                 ?: event.changes.firstOrNull()
                                                 ?: break
-                                            if (event.changes.any { it.id != down.id && it.pressed }) break
+                                            lastChange = change
+                                            if (event.changes.any { it.id != down.id && it.pressed }) {
+                                                secondFingerSeen = true; gestureInvalid = true; break
+                                            }
                                             val elapsed = change.uptimeMillis - startMs
+                                            val withinSlop = (change.position - startPos).getDistance() <= slopLimit
                                             if (!change.pressed) {
-                                                if (elapsed >= holdMs && !listState.isScrollInProgress && draggingName == null) commit()
+                                                if (elapsed >= holdMs && canCommitHold(secondFingerSeen, withinSlop, listState.isScrollInProgress, draggingName != null, committed)) commit()
                                                 break
                                             }
-                                            if ((change.position - startPos).getDistance() > slopLimit) break
+                                            if (!withinSlop) { gestureInvalid = true; break }
                                             if (elapsed >= holdMs) {
                                                 if (listState.isScrollInProgress || draggingName != null) break
-                                                commit()
+                                                if (canCommitHold(secondFingerSeen, withinSlop, listState.isScrollInProgress, draggingName != null, committed)) commit()
                                             } else {
                                                 holdProgress = (elapsed.toFloat() / holdMs).coerceIn(0f, 1f)
                                             }
                                         }
                                     } finally {
+                                        holdTimer?.cancel()
                                         holdProgress = 0f
                                     }
                                 }

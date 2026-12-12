@@ -1,7 +1,9 @@
 package io.github.somecomputerguy.obsremote.ui
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SceneListLogicTest {
@@ -74,5 +76,15 @@ class SceneListLogicTest {
         moveScene(input, 3, 0)
         moveScene(input, 1, 1)
         assertEquals(listOf("A", "B", "C", "D"), input)
+    }
+
+    @Test
+    fun holdCommitsOnlyWhenPointerStillValid() {
+        assertTrue(canCommitHold(secondFingerDown = false, withinSlop = true, scrollInProgress = false, dragging = false, alreadyCommitted = false))
+        assertFalse(canCommitHold(secondFingerDown = true, withinSlop = true, scrollInProgress = false, dragging = false, alreadyCommitted = false))
+        assertFalse(canCommitHold(secondFingerDown = false, withinSlop = false, scrollInProgress = false, dragging = false, alreadyCommitted = false))
+        assertFalse(canCommitHold(secondFingerDown = false, withinSlop = true, scrollInProgress = true, dragging = false, alreadyCommitted = false))
+        assertFalse(canCommitHold(secondFingerDown = false, withinSlop = true, scrollInProgress = false, dragging = true, alreadyCommitted = false))
+        assertFalse(canCommitHold(secondFingerDown = false, withinSlop = true, scrollInProgress = false, dragging = false, alreadyCommitted = true))
     }
 }
