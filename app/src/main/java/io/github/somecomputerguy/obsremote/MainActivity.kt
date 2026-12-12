@@ -32,6 +32,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import io.github.somecomputerguy.obsremote.ui.AboutScreen
 import io.github.somecomputerguy.obsremote.ui.AppViewModel
 import io.github.somecomputerguy.obsremote.ui.MainScreen
 import io.github.somecomputerguy.obsremote.ui.SetupScreen
@@ -110,6 +111,7 @@ class MainActivity : ComponentActivity() {
                             when (screen) {
                                 UiScreen.Setup -> SetupScreen(viewModel)
                                 UiScreen.Main -> MainScreen(viewModel)
+                                UiScreen.About -> AboutScreen(onBack = { viewModel.closeAbout() })
                             }
                         }
                     }

@@ -15,7 +15,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
 
-sealed interface UiScreen { data object Setup : UiScreen; data object Main : UiScreen }
+sealed interface UiScreen { data object Setup : UiScreen; data object Main : UiScreen; data object About : UiScreen }
 
 internal fun isPasswordAuthError(message: String): Boolean =
     message == "Wrong password" || message == "Password required"
@@ -268,6 +268,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _preview.value = null; _previewStale.value = false
         _screen.value = UiScreen.Setup
         previewJob?.cancel()
+    }
+
+    fun openAbout() {
+        _preview.value = null; _previewStale.value = false
+        _screen.value = UiScreen.About
+        previewJob?.cancel()
+    }
+
+    fun closeAbout() {
+        if (_screen.value != UiScreen.About) return
+        _screen.value = UiScreen.Main
+        startPreviewLoop()
     }
 
     fun disconnect() {
