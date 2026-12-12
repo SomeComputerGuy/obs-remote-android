@@ -45,6 +45,7 @@ jobs:
         with:
           name: obs-remote-debug
           path: app/build/outputs/apk/debug/*.apk
+          overwrite: true
 
       - name: Build unsigned release APK for signing
         if: startsWith(github.ref, 'refs/tags/v')
@@ -57,6 +58,7 @@ jobs:
           name: unsigned-release
           path: app/build/outputs/apk/release/app-release-unsigned.apk
           if-no-files-found: error
+          overwrite: true
 
   sign-and-publish:
     if: startsWith(github.ref, 'refs/tags/v')
