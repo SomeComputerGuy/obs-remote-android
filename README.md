@@ -26,8 +26,11 @@ in the background with a persistent notification.
 
 ## Testing
 
-JVM unit tests run in CI: URL normalization, auth, and the websocket client
-against a fake OBS server. Not yet tested on a device.
+JVM unit tests run in CI: URL normalization, settings storage, auth, the
+connection logic, and the websocket client against a fake OBS server.
+Tested on a phone with OBS Studio: connecting by address/password and by
+QR code, scene switching, the live preview, and the background
+notification with Disconnect.
 
 ## License
 
