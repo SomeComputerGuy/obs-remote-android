@@ -35,17 +35,19 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.somecomputerguy.obsremote.R
 import io.github.somecomputerguy.obsremote.obs.ConnectionState
+import kotlinx.coroutines.flow.StateFlow
+import java.net.URI
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MainScreen(viewModel: AppViewModel) {
     val connection by viewModel.connection.collectAsStateWithLifecycle()
     val sceneState by viewModel.scenes.collectAsStateWithLifecycle()
-    val preview by viewModel.preview.collectAsStateWithLifecycle()
     val saved by viewModel.savedSettings.collectAsStateWithLifecycle()
     val shouldBeConnected by viewModel.shouldBeConnected.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -100,8 +102,9 @@ fun MainScreen(viewModel: AppViewModel) {
                 }
             }
             BoxWithConstraints(Modifier.fillMaxSize()) {
+                val previewCap = if (maxWidth > maxHeight) Dp.Unspecified else maxHeight * 0.45f
                 val previewPane: @Composable (Modifier) -> Unit = { mod ->
-                    PreviewPane(sceneState.programScene, preview, viewModel::reportPreviewWidth, mod)
+                    PreviewPane(sceneState.programScene, viewModel.preview, viewModel::reportPreviewWidth, mod, previewCap)
                 }
                 val sceneGrid: @Composable (Modifier) -> Unit = { mod ->
                     SceneGrid(sceneState.scenes, sceneState.programScene, connection is ConnectionState.Connected, viewModel::setProgramScene, mod)
@@ -120,17 +123,30 @@ fun MainScreen(viewModel: AppViewModel) {
 }
 
 @Composable
-private fun PreviewPane(label: String?, preview: ImageBitmap?, onWidthPx: (Int) -> Unit, modifier: Modifier = Modifier) {
+private fun PreviewPane(
+    label: String?,
+    previewFlow: StateFlow<ImageBitmap?>,
+    onWidthPx: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    maxPreviewHeight: Dp = Dp.Unspecified,
+) {
+    val preview by previewFlow.collectAsStateWithLifecycle()
+    val frame = preview
     Column(modifier.padding(12.dp)) {
         Text(stringResource(R.string.program_label, label ?: "-"), style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(bottom = 8.dp))
-        val aspect = preview?.takeIf { it.height > 0 }?.let { it.width.toFloat() / it.height } ?: (16f / 9f)
-        Box(
-            Modifier.fillMaxWidth().aspectRatio(aspect).background(MaterialTheme.colorScheme.surfaceVariant)
-                .onSizeChanged { onWidthPx(it.width) },
-            contentAlignment = Alignment.Center,
-        ) {
-            if (preview != null) Image(preview, stringResource(R.string.preview_description), Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
-            else Text(stringResource(R.string.no_preview), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        val aspect = frame?.takeIf { it.height > 0 }?.let { it.width.toFloat() / it.height } ?: (16f / 9f)
+        BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            val cap = if (maxPreviewHeight != Dp.Unspecified) maxPreviewHeight else maxHeight
+            val boxHeight = minOf(maxWidth / aspect, cap)
+            val boxWidth = minOf(maxWidth, boxHeight * aspect)
+            Box(
+                Modifier.width(boxWidth).height(boxHeight).background(MaterialTheme.colorScheme.surfaceVariant)
+                    .onSizeChanged { onWidthPx(it.width) },
+                contentAlignment = Alignment.Center,
+            ) {
+                if (frame != null) Image(frame, stringResource(R.string.preview_description), Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                else Text(stringResource(R.string.no_preview), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
     }
 }
@@ -161,4 +177,9 @@ private fun SceneGrid(scenes: List<String>, programScene: String?, enabled: Bool
     }
 }
 
-private fun hostOf(url: String): String = url.substringAfter("://", url).substringBefore("/").substringBefore(":")
+private fun hostOf(url: String): String {
+    val uri = runCatching { URI(url) }.getOrNull()
+    return uri?.host?.takeIf { it.isNotEmpty() }
+        ?: uri?.authority?.takeIf { it.isNotEmpty() }
+        ?: url
+}
