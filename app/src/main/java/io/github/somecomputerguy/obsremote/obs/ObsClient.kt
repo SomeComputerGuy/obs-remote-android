@@ -93,11 +93,12 @@ class ObsClient(
                 .header("Sec-WebSocket-Protocol", "obswebsocket.json")
                 .build()
         } catch (e: IllegalArgumentException) {
+            val failText = "Invalid server address: ${clean(hostPortFor(url))}"
             synchronized(lock) {
                 if (gen == generation && !terminalLatch) {
                     terminalLatch = true
                     clearScenesLocked()
-                    _connection.value = ConnectionState.Failed("Invalid server address: ${clean(hostPortFor(url))}", false)
+                    _connection.value = ConnectionState.Failed(failText, false)
                 }
             }
             return
@@ -105,12 +106,13 @@ class ObsClient(
         val ws = try {
             http.newWebSocket(request, Listener(gen, url, password))
         } catch (e: Exception) {
+            val detail = redacted(e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName, url)
+            val failText = "Can't connect to ${hostPortFor(url)}: $detail"
             synchronized(lock) {
                 if (gen == generation && !terminalLatch) {
                     terminalLatch = true
                     clearScenesLocked()
-                    val detail = redacted(e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName, url)
-                    _connection.value = ConnectionState.Failed("Can't connect to ${hostPortFor(url)}: $detail", false)
+                    _connection.value = ConnectionState.Failed(failText, false)
                 }
             }
             return
@@ -213,6 +215,7 @@ class ObsClient(
             pending[id] = generation to deferred
             s
         }
+        // OkHttp send() only enqueues onto its writer thread and returns at once; the timeout bounds the reply wait.
         val sent = try { sock.send(payload) } catch (e: Exception) { false } catch (e: Error) { pending.remove(id); throw e }
         if (!sent) {
             pending.remove(id)
@@ -323,6 +326,7 @@ class ObsClient(
     }
 
     private fun failInitialLoad(gen: Int, e: Exception) {
+        val reason = clean(e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName)
         val ws: WebSocket?
         synchronized(lock) {
             if (gen != generation || terminalLatch) return
@@ -330,7 +334,6 @@ class ObsClient(
             ws = socket
             socket = null
             clearScenesLocked()
-            val reason = clean(e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName)
             _connection.value = ConnectionState.Failed("Couldn't load the scene list: $reason", false)
         }
         failPending("Couldn't load the scene list", gen)
@@ -338,6 +341,7 @@ class ObsClient(
     }
 
     private suspend fun refreshScenes(gen: Int, timeoutMs: Long, deadlineNs: Long = 0L) {
+        var stale = 0
         while (true) {
             val remainingMs = if (deadlineNs == 0L) timeoutMs else TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime())
             if (deadlineNs != 0L && remainingMs <= 0) throw ObsRequestException(-1, "Timed out loading scene list")
@@ -356,7 +360,7 @@ class ObsClient(
             val done = synchronized(lock) {
                 when {
                     gen != generation || terminalLatch -> true
-                    eventVersion == versionAtRequest -> {
+                    eventVersion == versionAtRequest || (deadlineNs == 0L && ++stale >= 5) -> {
                         _scenes.value = snapshot
                         rawSceneNames = rawWithProgram
                         programRawName = programRaw
@@ -367,7 +371,7 @@ class ObsClient(
                 }
             }
             if (done) return
-            // Stale reply (an event arrived mid-request) is not a failure: retry until the version holds still.
+            // Stale reply (event arrived mid-request) is not a failure: retry while the initial deadline lasts; a later refresh accepts after 5 stale replies.
             delay(150)
         }
     }
@@ -379,11 +383,19 @@ class ObsClient(
         _initialLoadComplete.value = false
     }
 
-    private fun clean(text: String): String = text.replace(Regex("\\s+"), " ").replace(Regex("[\\p{Cc}\\p{Cf}]"), "").trim().take(200)
+    private fun clean(text: String): String = text.replace(WS_RUN, " ").replace(CTRL_FMT, "").trim().take(200)
 
     private fun redacted(text: String, url: String): String {
         val hp = hostPortFor(url)
-        return clean(text.replace(url, hp).replace(Regex("""\S+://\S+""")) { hp })
+        return clean(text.replace(url, hp).replace(URL_LIKE) { hp })
+    }
+
+    private fun oversizeRequestId(text: String): String? {
+        for (prefix in listOf("\"requestId\":\"", "\"requestId\": \"")) {
+            val i = text.indexOf(prefix); if (i < 0) continue
+            val s = i + prefix.length; val e = text.indexOf('"', s); if (e > s) return text.substring(s, e)
+        }
+        return null
     }
 
     private fun malformedFrame(gen: Int): WebSocket? {
@@ -400,19 +412,29 @@ class ObsClient(
     }
 
     private fun sanitizeSceneName(raw: String): String {
-        val cps = raw.codePoints().filter { val t = Character.getType(it); t != Character.CONTROL.toInt() && t != Character.FORMAT.toInt() }.toArray()
-        val s = String(cps, 0, cps.size)
-        if (s.length <= 256) return s
-        val cut = s.substring(0, 256)
+        val sb = StringBuilder(256)
+        var i = 0
+        while (i < raw.length && sb.length < 256) {
+            val cp = Character.codePointAt(raw, i); i += Character.charCount(cp)
+            val t = Character.getType(cp)
+            if (t != Character.CONTROL.toInt() && t != Character.FORMAT.toInt()) sb.appendCodePoint(cp)
+        }
+        if (sb.length <= 256) return sb.toString()
+        val cut = sb.substring(0, 256) // only reachable at 257, a supplementary char straddling the cut
         return if (cut.last().isHighSurrogate()) cut.dropLast(1) else cut
     }
 
-    private fun uniqueDisplayName(raw: String, taken: Map<String, String>): String? {
-        taken.entries.firstOrNull { it.value == raw }?.let { return it.key }
+    private fun uniqueDisplayName(raw: String, taken: Map<String, String>, takenNames: Set<String> = taken.keys, byRaw: MutableMap<String, String>? = null, nextSuffix: MutableMap<String, Int>? = null): String? {
+        byRaw?.get(raw)?.let { return it }
+        if (byRaw == null) taken.entries.firstOrNull { it.value == raw }?.let { return it.key }
         val base = sanitizeSceneName(raw).ifEmpty { return null }
         var display = base
-        var n = 2
-        while (display in taken) display = "$base (${n++})"
+        if (display in takenNames) {
+            var n = nextSuffix?.getOrDefault(base, 2) ?: 2
+            display = "$base (${n++})"
+            while (display in takenNames) display = "$base (${n++})"
+            nextSuffix?.put(base, n)
+        }
         return display
     }
 
@@ -425,7 +447,11 @@ class ObsClient(
             if (name.isNotEmpty() && !name.contains("(hidden)")) pairs += name to o.optInt("sceneIndex", 0)
         }
         val rawByDisplay = linkedMapOf<String, String>()
-        for ((raw, _) in pairs.sortedByDescending { it.second }) { val display = uniqueDisplayName(raw, rawByDisplay); if (display != null) rawByDisplay.putIfAbsent(display, raw) }
+        val takenNames = HashSet<String>(); val displayByRaw = mutableMapOf<String, String>(); val nextSuffix = mutableMapOf<String, Int>()
+        for ((raw, _) in pairs.sortedByDescending { it.second }) {
+            val display = uniqueDisplayName(raw, rawByDisplay, takenNames, displayByRaw, nextSuffix) ?: continue
+            if (displayByRaw.putIfAbsent(raw, display) == null) { takenNames.add(display); rawByDisplay[display] = raw }
+        }
         return rawByDisplay.keys.toList() to rawByDisplay
     }
 
@@ -456,6 +482,13 @@ class ObsClient(
 
         override fun onMessage(webSocket: WebSocket, text: String) {
             if (text.length > MAX_FRAME_CHARS) {
+                val rid = oversizeRequestId(text)
+                val deferred = rid?.let { id -> synchronized(lock) { val p = pending[id]; if (p != null && p.first == gen) { pending.remove(id); p.second } else null } }
+                if (deferred != null || text.contains("\"requestType\":\"GetSourceScreenshot\"") || text.contains("\"requestType\": \"GetSourceScreenshot\"")) {
+                    synchronized(lock) { if (gen == generation && !terminalLatch) malformedStreak = 0 }
+                    deferred?.completeExceptionally(ObsRequestException(-1, "Message too large"))
+                    return
+                }
                 var toCancel: WebSocket? = null
                 synchronized(lock) {
                     if (gen == generation && !terminalLatch) {
@@ -485,6 +518,12 @@ class ObsClient(
                 val a = d.optJSONObject("authentication"); val s = a?.opt("salt") as? String; val c = a?.opt("challenge") as? String
                 if (capturedPassword.isNotEmpty() && !s.isNullOrEmpty() && !c.isNullOrEmpty()) preAuth = authResponse(capturedPassword, s, c)
             }
+            val snap = synchronized(lock) { rawSceneNames to programRawName }; var progSnap: String? = null; var listSnap: String? = null
+            if (msg.optInt("op", -1) == 5) when (d.optString("eventType")) {
+                "CurrentProgramSceneChanged" -> d.optJSONObject("eventData")?.optString("sceneName")?.takeIf { it.isNotEmpty() }?.let { progSnap = uniqueDisplayName(it, snap.first) }
+                "SceneListChanged" -> if (parsedScenes != null) listSnap = snap.second?.let { uniqueDisplayName(it, parsedScenes!!.second) }
+            }
+            val respComment = if (msg.optInt("op", -1) == 7) d.optJSONObject("requestStatus")?.optString("comment", "")?.takeIf { it.isNotBlank() }?.let { clean(it) } else null
             var helloAction: HelloAction? = null
             var completion: (() -> Unit)? = null
             synchronized(lock) {
@@ -498,8 +537,8 @@ class ObsClient(
                         _connection.value = ConnectionState.Connected
                         launchRefresh(gen, initial = true)
                     }
-                    5 -> if (identified) onEvent(d, parsedScenes)
-                    7 -> completion = onResponse(d)
+                    5 -> if (identified) onEvent(d, parsedScenes, snap, progSnap, listSnap)
+                    7 -> completion = onResponse(d, respComment)
                 }
             }
             completion?.invoke()
@@ -542,13 +581,13 @@ class ObsClient(
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+            val detail = redacted(t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName, capturedUrl)
             synchronized(lock) {
                 if (gen != generation || terminalLatch) return
                 terminalLatch = true
                 identified = false
                 socket = null
                 clearScenesLocked()
-                val detail = redacted(t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName, capturedUrl)
                 _connection.value = ConnectionState.Failed("Can't connect to ${hostPortFor(capturedUrl)}: $detail", false)
             }
             failPending("Connection failed", gen)
@@ -583,12 +622,12 @@ class ObsClient(
             return HelloAction(sendPayload = JSONObject().put("op", 1).put("d", identify).toString())
         }
 
-        private fun onEvent(d: JSONObject, parsedScenes: Pair<List<String>, Map<String, String>>?) {
+        private fun onEvent(d: JSONObject, parsedScenes: Pair<List<String>, Map<String, String>>?, snap: Pair<Map<String, String>, String?>, progSnap: String?, listSnap: String?) {
             val data = d.optJSONObject("eventData")
             when (d.optString("eventType")) {
                 "CurrentProgramSceneChanged" -> {
                     val raw = data?.optString("sceneName") ?: ""
-                    val display = if (raw.isEmpty()) null else uniqueDisplayName(raw, rawSceneNames)
+                    val display = if (raw.isEmpty()) null else if (rawSceneNames === snap.first) progSnap else uniqueDisplayName(raw, rawSceneNames)
                     if (display != null) {
                         eventVersion++
                         _scenes.update { it.copy(programScene = display) }
@@ -600,7 +639,7 @@ class ObsClient(
                     if (parsedScenes != null) {
                         eventVersion++
                         val progRaw = programRawName
-                        val progDisplay = progRaw?.let { uniqueDisplayName(it, parsedScenes.second) }
+                        val progDisplay = if (progRaw == snap.second) listSnap else progRaw?.let { uniqueDisplayName(it, parsedScenes.second) }
                         rawSceneNames = if (progRaw != null && progDisplay != null) parsedScenes.second + (progDisplay to progRaw) else parsedScenes.second
                         _scenes.update { it.copy(scenes = parsedScenes.first, programScene = progDisplay ?: it.programScene) }
                     }
@@ -622,13 +661,12 @@ class ObsClient(
             }
         }
 
-        private fun onResponse(d: JSONObject): (() -> Unit)? {
+        private fun onResponse(d: JSONObject, preCleanedComment: String?): (() -> Unit)? {
             val deferred = pending.remove(d.optString("requestId"))?.second ?: return null
             val status = d.optJSONObject("requestStatus")
             if (status == null || !status.optBoolean("result", false)) {
                 val code = status?.optInt("code", -1) ?: -1
-                val comment = status?.optString("comment", "")?.takeIf { it.isNotBlank() }?.let { clean(it) }
-                return { deferred.completeExceptionally(ObsRequestException(code, comment ?: "Request failed ($code)")) }
+                return { deferred.completeExceptionally(ObsRequestException(code, preCleanedComment ?: "Request failed ($code)")) }
             }
             val data = d.optJSONObject("responseData") ?: JSONObject()
             return { deferred.complete(data) }
@@ -652,6 +690,7 @@ class ObsClient(
     companion object {
         internal const val MAX_FRAME_CHARS = 8_000_000
         internal const val MAX_B64_CHARS = 8_000_000
+        private val WS_RUN = Regex("\\s+"); private val CTRL_FMT = Regex("[\\p{Cc}\\p{Cf}]"); private val URL_LIKE = Regex("""\S+://\S+""")
 
         private fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
             .pingInterval(10, TimeUnit.SECONDS)

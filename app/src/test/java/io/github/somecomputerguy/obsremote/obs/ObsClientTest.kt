@@ -830,6 +830,17 @@ class ObsClientTest {
     }
 
     @Test
+    fun oversizeScreenshotReturnsNullAndKeepsConnection() = runBlocking {
+        val fake = FakeObs(screenshotData = "A".repeat(ObsClient.MAX_B64_CHARS + 1024))
+        val client = newClient()
+        client.connect(startServer(fake), "testpassword"); awaitConnected(client); awaitScenes(client) { it.scenes.isNotEmpty() }
+        assertNull(client.screenshot("Scene B", 4096))
+        assertEquals(ConnectionState.Connected, client.connection.value)
+        fake.screenshotData = null
+        assertArrayEquals(fake.screenshotBytes, client.screenshot("Scene B", 640))
+    }
+
+    @Test
     fun redirectResponseIsNotFollowed() = runBlocking {
         val fake = FakeObs()
         val server = MockWebServer().also { servers += it }
@@ -1043,6 +1054,15 @@ class ObsClientTest {
         assertEquals(listOf("Beta", "Alpha"), awaitScenes(client) { it.scenes == listOf("Beta", "Alpha") }.scenes)
         assertEquals(ConnectionState.Connected, client.connection.value)
     }
+    @Test fun nonInitialRefreshAcceptsSnapshotAfterBoundedStaleCycles() = runBlocking {
+        val fake = FakeObs(); val client = newClient()
+        client.connect(startServer(fake), "testpassword"); awaitConnected(client); awaitScenes(client) { it.scenes.isNotEmpty() }
+        fake.holdAllSceneListResponses = true; fake.scenes = listOf("Alpha" to 0, "Beta" to 1); fake.programScene = "Alpha"; client.refresh()
+        repeat(5) { staleCycle(fake, client) }
+        assertEquals(listOf("Beta", "Alpha"), awaitScenes(client) { it.scenes == listOf("Beta", "Alpha") }.scenes)
+        val requests = fake.sceneListRequests; kotlinx.coroutines.delay(500); assertEquals(requests, fake.sceneListRequests)
+        assertEquals(ConnectionState.Connected, client.connection.value)
+    }
     @Test fun thirdConsecutiveMalformedFrameFailsGoodFrameResets() = runBlocking {
         val fake = FakeObs(); val client = newClient()
         client.connect(startServer(fake), "testpassword"); awaitConnected(client); awaitScenes(client) { it.scenes.isNotEmpty() }
@@ -1114,6 +1134,14 @@ class ObsClientTest {
         fake.sendEvent("CurrentProgramSceneChanged", JSONObject().put("sceneName", rawB))
         assertEquals("Cam", awaitScenes(client) { it.programScene == "Cam" }.programScene)
         client.setProgramScene("Cam (3)"); assertEquals("Cam", fake.lastSetScene)
+    }
+
+    @Test fun manyCollidingSceneNamesGetSequentialSuffixes() = runBlocking {
+        val scenes = (0 until 300).map { ("Cam" + "‮".repeat(it)) to it }
+        val fake = FakeObs(scenes = scenes, programScene = scenes.last().first)
+        val client = newClient(); client.connect(startServer(fake), "testpassword"); awaitConnected(client)
+        val state = awaitScenes(client) { it.scenes.size == 300 }
+        assertEquals("Cam", state.scenes.first()); assertEquals("Cam (300)", state.scenes.last()); assertEquals("Cam", state.programScene)
     }
 
     @Test fun deletedAndRecreatedScenesDoNotLeaveStaleProgramDisplay() = runBlocking {
