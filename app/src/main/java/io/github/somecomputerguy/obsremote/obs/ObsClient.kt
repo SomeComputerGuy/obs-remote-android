@@ -41,6 +41,7 @@ class ObsClient(
 
     private val _initialLoadComplete = MutableStateFlow(false)
     val initialLoadComplete: StateFlow<Boolean> = _initialLoadComplete.asStateFlow()
+    private val _connectionGeneration = MutableStateFlow(0); val connectionGeneration: StateFlow<Int> = _connectionGeneration.asStateFlow()
 
     private val lock = Any()
     @Volatile private var socket: WebSocket? = null
@@ -66,7 +67,7 @@ class ObsClient(
         val old: WebSocket?
         val toFail: List<CompletableDeferred<JSONObject>>
         synchronized(lock) {
-            generation++
+            generation++; _connectionGeneration.value = generation
             gen = generation
             terminalLatch = false
             identified = false
@@ -148,7 +149,7 @@ class ObsClient(
         val ws: WebSocket?
         val toFail: List<CompletableDeferred<JSONObject>>
         synchronized(lock) {
-            generation++
+            generation++; _connectionGeneration.value = generation
             terminalLatch = false
             identified = false
             refreshJob?.cancel()

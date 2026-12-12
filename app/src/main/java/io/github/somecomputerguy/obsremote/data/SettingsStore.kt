@@ -47,7 +47,8 @@ class SettingsStore(context: Context) {
     }
 
     fun save(settings: ConnectionSettings): Boolean {
-        return try {
+        val before = prefs.all
+        val committed = try {
             val editor = prefs.edit().putString(KEY_URL, settings.url)
             if (settings.password.isEmpty()) {
                 if (settings.passwordUnreadable) editor.commit()
@@ -69,26 +70,29 @@ class SettingsStore(context: Context) {
                     }
                 }
                 val finalResult = result ?: return false
-                val committed = editor
+                val written = editor
                     .putString(KEY_PW_ALIAS, finalResult.first)
                     .putString(KEY_PW_IV, finalResult.second.first)
                     .putString(KEY_PW_CT, finalResult.second.second)
                     .commit()
-                if (committed && finalResult.first != currentAlias) {
+                if (written && finalResult.first != currentAlias) {
                     try {
                         keyStore().deleteEntry(currentAlias)
                     } catch (e: Exception) {
                         // New ciphertext is committed; a leftover old key is harmless.
                     }
                 }
-                committed
+                written
             }
         } catch (e: Exception) {
             false
         }
+        if (!committed) restoreSnapshot(before)
+        return committed
     }
 
     fun clear(): Boolean {
+        val before = prefs.all
         val committed = try {
             prefs.edit().clear().commit()
         } catch (e: Exception) {
@@ -98,9 +102,12 @@ class SettingsStore(context: Context) {
             // Best effort per key: preferences are gone, a leftover key is harmless.
             try { keyStore().deleteEntry(ALIAS) } catch (e: Exception) { }
             try { keyStore().deleteEntry(ALIAS_ALT) } catch (e: Exception) { }
-        }
+        } else restoreAll(before)
         return committed
     }
+
+    private fun restoreSnapshot(before: Map<String, *>) { try { val e = prefs.edit(); for (k in KEYS) { val v = before[k] as? String; if (v == null) e.remove(k) else e.putString(k, v) }; e.commit() } catch (e: Exception) { } }
+    private fun restoreAll(before: Map<String, *>) { try { val e = prefs.edit().clear(); for ((k, v) in before) if (v is String) e.putString(k, v); e.commit() } catch (e: Exception) { } }
 
     private fun decryptStored(ivText: String, ctText: String): String {
         val alias = prefs.getString(KEY_PW_ALIAS, ALIAS)?.takeIf { it == ALIAS || it == ALIAS_ALT } ?: ALIAS
@@ -149,6 +156,7 @@ class SettingsStore(context: Context) {
         const val ALIAS_ALT = "obsr_password_2"
         const val TRANSFORMATION = "AES/GCM/NoPadding"
         const val TAG_BITS = 128
+        private val KEYS = listOf(KEY_URL, KEY_PW_IV, KEY_PW_CT, KEY_PW_ALIAS)
     }
 }
 

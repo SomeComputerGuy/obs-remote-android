@@ -126,4 +126,7 @@ class ConnectionManagerLogicTest {
         assertTrue(mayAutoEnsureOnStart(false, true))
         assertFalse(mayAutoEnsureOnStart(true, false))
     }
+    @Test fun draftValidatedForSocketNeedsMatchingSocket() { assertTrue(draftValidatedForSocket(ConnectionState.Connected, true, 7, 7)); assertFalse(draftValidatedForSocket(ConnectionState.Connected, true, 6, 7)); assertFalse(draftValidatedForSocket(ConnectionState.Connected, true, 7, -1)); assertFalse(draftValidatedForSocket(ConnectionState.Connected, false, 7, 7)); assertFalse(draftValidatedForSocket(ConnectionState.Connecting, true, 7, 7)) }
+    @Test fun notificationDenialSnackbarOnlyWhenDialogShown() { assertTrue(notificationDenialSnackbar(false, true, true)); assertTrue(notificationDenialSnackbar(false, false, true)); assertTrue(notificationDenialSnackbar(true, false, false)); assertTrue(notificationDenialSnackbar(true, true, false)); assertFalse(notificationDenialSnackbar(false, false, false)) }
+    @Test fun serviceStartFailureNotifiesOncePerEpisode() { assertTrue(serviceStartFailureShouldNotify(false)); assertFalse(serviceStartFailureShouldNotify(true)) }
 }
