@@ -172,7 +172,7 @@ fun MainScreen(viewModel: AppViewModel) {
                             emptyText = emptyText,
                         )
                     } else {
-                        SceneGrid(displaySceneState.scenes, displaySceneState.programScene, connection is ConnectionState.Connected, viewModel::setProgramScene, gridState, mod, emptyText)
+                        SceneGrid(sceneState.scenes, sceneState.programScene, connection is ConnectionState.Connected, viewModel::setProgramScene, gridState, mod, emptyText)
                     }
                 }
                 if (maxWidth > maxHeight) {
