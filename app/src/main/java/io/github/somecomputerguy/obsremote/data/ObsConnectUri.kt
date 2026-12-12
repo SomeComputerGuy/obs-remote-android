@@ -19,14 +19,15 @@ object ObsConnectUri {
             if (close < 0 || !authority.substring(close + 1).startsWith(":")) return null
             authority.substring(close + 2)
         } else {
-            if (authority.count { it == ':' } != 1) return null
-            val host = authority.substringBefore(':')
+            if (':' !in authority) return null
+            val host = authority.substringBeforeLast(':')
             if (host.isEmpty() || '[' in host || ']' in host) return null
-            authority.substringAfter(':')
+            authority.substringAfterLast(':')
         }
         val port = portText.takeIf { it.isNotEmpty() && it.all(Char::isDigit) }?.toIntOrNull() ?: return null
         if (port !in 1..65535) return null
-        val url = ObsUrl.normalize("ws://$authority") ?: return null
+        val bracketed = if (!authority.startsWith("[") && authority.substringBeforeLast(':').contains(':')) "[${authority.substringBeforeLast(':')}]:${authority.substringAfterLast(':')}" else authority
+        val url = ObsUrl.normalize("ws://$bracketed") ?: return null
         val password = if (path.isNullOrEmpty()) "" else percentDecode(path) ?: return null
         return ConnectionSettings(url = url, password = password)
     }
