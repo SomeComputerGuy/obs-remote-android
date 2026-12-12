@@ -141,10 +141,10 @@ fun QrScanScreen(onResult: (ConnectionSettings) -> Unit, onClose: () -> Unit, on
             if (notObs) Text(stringResource(R.string.not_obs_code), color = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.padding(top = 12.dp).background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.9f), RoundedCornerShape(8.dp)).padding(horizontal = 12.dp, vertical = 8.dp))
             if (providerFailed) {
                 Text(stringResource(R.string.camera_unavailable), color = Color.White, modifier = Modifier.padding(top = 12.dp).background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(8.dp)).padding(horizontal = 12.dp, vertical = 8.dp))
-                Button(onClick = { providerFailed = false; providerAttempt++ }, modifier = Modifier.padding(top = 12.dp)) { Text(stringResource(R.string.retry)) }
+                Button(onClick = { providerFailed = false; providerAttempt++ }, modifier = Modifier.padding(top = 12.dp).heightIn(min = 48.dp)) { Text(stringResource(R.string.retry)) }
             }
         }
-        Button(onClick = { closed.set(true); provider.value?.unbindAll(); onClose() }, modifier = Modifier.align(Alignment.BottomCenter).systemBarsPadding().padding(24.dp)) { Text(stringResource(R.string.cancel)) }
+        Button(onClick = { closed.set(true); provider.value?.unbindAll(); onClose() }, modifier = Modifier.align(Alignment.BottomCenter).systemBarsPadding().padding(24.dp).heightIn(min = 48.dp)) { Text(stringResource(R.string.cancel)) }
     }
 }
 internal class FrameGeometryException : Exception()

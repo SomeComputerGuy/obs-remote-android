@@ -79,6 +79,20 @@ class SceneListLogicTest {
     }
 
     @Test
+    fun dragRemainderClampedToHalfRow() {
+        assertEquals(0f, clampDragRemainder(0f, 100f), 0.001f)
+        assertEquals(30f, clampDragRemainder(30f, 100f), 0.001f)
+        assertEquals(-30f, clampDragRemainder(-30f, 100f), 0.001f)
+        assertEquals(50f, clampDragRemainder(50f, 100f), 0.001f)
+        assertEquals(-50f, clampDragRemainder(-50f, 100f), 0.001f)
+        assertEquals(50f, clampDragRemainder(500f, 100f), 0.001f)
+        assertEquals(-50f, clampDragRemainder(-500f, 100f), 0.001f)
+        assertEquals(0f, clampDragRemainder(500f, 0f), 0.001f)
+        assertEquals(0f, clampDragRemainder(-500f, 0f), 0.001f)
+        assertEquals(0f, clampDragRemainder(500f, -100f), 0.001f)
+    }
+
+    @Test
     fun holdCommitsOnlyWhenPointerStillValid() {
         assertTrue(canCommitHold(secondFingerDown = false, withinSlop = true, scrollInProgress = false, dragging = false, alreadyCommitted = false))
         assertFalse(canCommitHold(secondFingerDown = true, withinSlop = true, scrollInProgress = false, dragging = false, alreadyCommitted = false))

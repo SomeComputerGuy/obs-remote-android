@@ -76,6 +76,9 @@ internal fun moveScene(list: List<String>, from: Int, to: Int): List<String> {
     return copy
 }
 
+internal fun clampDragRemainder(accumulated: Float, rowHeight: Float): Float =
+    if (rowHeight <= 0f) 0f else accumulated.coerceIn(-rowHeight / 2f, rowHeight / 2f)
+
 internal fun canCommitHold(
     secondFingerDown: Boolean,
     withinSlop: Boolean,
@@ -371,6 +374,7 @@ fun SceneList(
                         Modifier
                             .width(48.dp)
                             .fillMaxHeight()
+                            .heightIn(min = 56.dp)
                             .pointerInput(name) {
                                 detectDragGestures(
                                     onDragStart = {
@@ -412,7 +416,7 @@ fun SceneList(
                                                     accumulated += rowHeight
                                                 }
                                             }
-                                            draggingDy = accumulated
+                                            draggingDy = clampDragRemainder(accumulated, rowHeight)
                                         }
                                     },
                                 )
