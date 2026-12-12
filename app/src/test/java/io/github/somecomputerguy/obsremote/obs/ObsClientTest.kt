@@ -10,6 +10,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
@@ -25,6 +27,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import java.io.IOException
 import java.net.ServerSocket
 import java.util.Base64
 
@@ -437,12 +440,22 @@ class ObsClientTest {
         val server = MockWebServer()
         server.enqueue(MockResponse().withWebSocketUpgrade(fake))
         servers += server
-        val client = newClient()
+        var clientListener: WebSocketListener? = null
+        var clientSocket: WebSocket? = null
+        val http = object : OkHttpClient() {
+            override fun newWebSocket(request: Request, listener: WebSocketListener): WebSocket {
+                clientListener = listener
+                return super.newWebSocket(request, listener).also { clientSocket = it }
+            }
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        scopes += scope
+        val client = ObsClient(scope, http).also { clients += it }
         client.connect(server.url("/").toString().replaceFirst("http://", "ws://"), "wrongpassword")
         val failed = awaitFailed(client)
         assertEquals("Wrong password", failed.message)
-        server.shutdown()
-        withTimeout(5_000) { fake.closedReceived.await() }
+        // A later failure on this socket would overwrite the terminal state if it were not latched.
+        clientListener!!.onFailure(clientSocket!!, IOException("boom"), null)
         assertEquals(failed, client.connection.value)
     }
 
