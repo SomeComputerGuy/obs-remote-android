@@ -16,31 +16,46 @@ import kotlinx.coroutines.flow.*
 
 sealed interface UiScreen { data object Setup : UiScreen; data object Main : UiScreen }
 
+internal fun isPasswordAuthError(message: String): Boolean =
+    message == "Wrong password" || message == "Password required"
+
 class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val manager: ConnectionManager = ConnectionManager.get(application)
-    private val initialSettings = manager.initialSettings
-    private val unreadableInitial = initialSettings?.passwordUnreadable == true
+    private val saved0 = manager.savedSettings.value
+    private val draft0 = manager.draft.value
+    private val conn0 = manager.connection.value
+    private val target0 = draft0 ?: saved0
+    private val failedAuthMessage = (conn0 as? ConnectionState.Failed)?.takeIf { it.authFailed }?.message
     private val _screen = MutableStateFlow(
-        if (initialSettings == null || unreadableInitial) UiScreen.Setup else UiScreen.Main,
+        if (target0 == null || target0.passwordUnreadable || failedAuthMessage != null) UiScreen.Setup else UiScreen.Main,
     )
     val screen: StateFlow<UiScreen> = _screen.asStateFlow()
     val savedSettings = manager.savedSettings
     val draft = manager.draft
     val connection = manager.connection
     val scenes = manager.scenes
+    val scenesLoaded = manager.scenesLoaded
     val shouldBeConnected = manager.shouldBeConnected
     private val _preview = MutableStateFlow<ImageBitmap?>(null)
     val preview: StateFlow<ImageBitmap?> = _preview.asStateFlow()
-    private val _setupAddress = MutableStateFlow(initialSettings?.url ?: "")
-    private val _setupPassword = MutableStateFlow(initialSettings?.password ?: "")
+    private val _setupAddress = MutableStateFlow(target0?.url ?: "")
+    private val _setupPassword = MutableStateFlow(target0?.password ?: "")
     val setupAddress: StateFlow<String> = _setupAddress.asStateFlow()
     val setupPassword: StateFlow<String> = _setupPassword.asStateFlow()
     private val _previewStale = MutableStateFlow(false)
     val previewStale: StateFlow<Boolean> = _previewStale.asStateFlow()
     private val _authError = MutableStateFlow<String?>(
-        if (unreadableInitial) string(R.string.password_unreadable) else null,
+        when {
+            failedAuthMessage != null && isPasswordAuthError(failedAuthMessage) -> failedAuthMessage
+            draft0 == null && saved0?.passwordUnreadable == true -> string(R.string.password_unreadable)
+            else -> null
+        },
     )
     val authError: StateFlow<String?> = _authError.asStateFlow()
+    private val _formError = MutableStateFlow<String?>(
+        if (failedAuthMessage != null && !isPasswordAuthError(failedAuthMessage)) failedAuthMessage else null,
+    )
+    val formError: StateFlow<String?> = _formError.asStateFlow()
     private val _snackbar = Channel<String>(Channel.BUFFERED)
     val snackbarEvents: Flow<String> = _snackbar.receiveAsFlow()
     private val foreground = MutableStateFlow(false)
@@ -52,11 +67,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             manager.connection.collect { conn ->
                 when (conn) {
-                    is ConnectionState.Connected -> startPreviewLoop()
+                    is ConnectionState.Connected -> {
+                        _authError.value = null; _formError.value = null
+                        startPreviewLoop()
+                    }
                     is ConnectionState.Failed -> {
                         _preview.value = null
                         if (conn.authFailed) {
-                            _authError.value = conn.message
+                            setAuthFailure(conn.message)
                             _screen.value = UiScreen.Setup
                             previewJob?.cancel()
                         } else {
@@ -92,15 +110,23 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun setAuthFailure(message: String) {
+        if (isPasswordAuthError(message)) {
+            _authError.value = message; _formError.value = null
+        } else {
+            _formError.value = message; _authError.value = null
+        }
+    }
+
     private fun seedSetupForm() {
         val s = manager.draft.value ?: manager.savedSettings.value
         _setupAddress.value = s?.url ?: ""
         _setupPassword.value = s?.password ?: ""
     }
 
-    fun setSetupAddress(value: String) { _setupAddress.value = value }
+    fun setSetupAddress(value: String) { _setupAddress.value = value; clearAuthError() }
 
-    fun setSetupPassword(value: String) { _setupPassword.value = value }
+    fun setSetupPassword(value: String) { _setupPassword.value = value; clearAuthError() }
 
     fun onStart() {
         foreground.value = true
@@ -112,7 +138,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (_screen.value == UiScreen.Main) {
             if (target.passwordUnreadable) {
                 _screen.value = UiScreen.Setup
-                _authError.value = string(R.string.password_unreadable)
+                _authError.value = string(R.string.password_unreadable); _formError.value = null
             } else if (manager.connection.value is ConnectionState.Connected) {
                 manager.refresh()
             } else {
@@ -129,7 +155,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun connectFromSetup(url: String, password: String) {
-        _authError.value = null
+        _authError.value = null; _formError.value = null
         _preview.value = null
         _screen.value = UiScreen.Main
         manager.connectFromSetup(url, password)
@@ -138,25 +164,36 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openSettings() { _screen.value = UiScreen.Setup }
 
+    fun disconnect() {
+        manager.disconnectByUser()
+    }
+
     fun cancelSetup() {
-        _authError.value = null
         manager.cancelDraft()
         val target = manager.savedSettings.value
         if (target == null) {
+            _authError.value = null; _formError.value = null
             _screen.value = UiScreen.Setup
             return
         }
         if (target.passwordUnreadable) {
             _screen.value = UiScreen.Setup
-            _authError.value = string(R.string.password_unreadable)
+            _authError.value = string(R.string.password_unreadable); _formError.value = null
             return
         }
+        val conn = manager.connection.value
+        if (conn is ConnectionState.Failed && conn.authFailed) {
+            setAuthFailure(conn.message)
+            _screen.value = UiScreen.Setup
+            return
+        }
+        _authError.value = null; _formError.value = null
         _screen.value = UiScreen.Main
         startPreviewLoop()
     }
 
     fun forget() {
-        _authError.value = null
+        _authError.value = null; _formError.value = null
         _preview.value = null
         previewJob?.cancel()
         manager.forget()
@@ -168,7 +205,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         manager.manualRetry()
     }
 
-    fun clearAuthError() { _authError.value = null }
+    fun clearAuthError() { _authError.value = null; _formError.value = null }
 
     fun reportPreviewWidth(px: Int) {
         val width = px.coerceIn(1, 960)
