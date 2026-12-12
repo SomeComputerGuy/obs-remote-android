@@ -1,6 +1,13 @@
 package io.github.somecomputerguy.obsremote.ui
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
@@ -31,6 +38,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,6 +49,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
@@ -51,6 +60,11 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.somecomputerguy.obsremote.R
 import io.github.somecomputerguy.obsremote.data.ObsUrl
+import io.github.somecomputerguy.obsremote.net.PhoneConnectionType
+import io.github.somecomputerguy.obsremote.net.PhoneNetworkObserver
+import io.github.somecomputerguy.obsremote.net.isDifferentNetwork
+import io.github.somecomputerguy.obsremote.net.isLocationEnabled
+import io.github.somecomputerguy.obsremote.net.readWifiSsid
 import kotlinx.coroutines.launch
 
 internal fun settingsSaveDirty(address: String, password: String, baseUrl: String?, basePassword: String?, passwordUnreadable: Boolean): Boolean =
@@ -148,6 +162,7 @@ fun SettingsScreen(viewModel: AppViewModel) {
             enabled = dirty,
             modifier = Modifier.fillMaxWidth().padding(top = 20.dp).heightIn(min = 48.dp),
         ) { Text(stringResource(R.string.save)) }
+        NetworkSection(base?.url)
         Row(
             modifier = Modifier.fillMaxWidth().padding(top = 20.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -206,5 +221,74 @@ fun SettingsScreen(viewModel: AppViewModel) {
                 TextButton(onClick = { showResetOrderConfirm = false }) { Text(stringResource(R.string.cancel)) }
             },
         )
+    }
+}
+
+@Composable
+private fun NetworkSection(obsUrl: String?) {
+    val context = LocalContext.current
+    val observer = remember { PhoneNetworkObserver(context.applicationContext) }
+    DisposableEffect(observer) {
+        observer.start()
+        onDispose { observer.stop() }
+    }
+    val phone by observer.state.collectAsStateWithLifecycle()
+    var ssid by remember { mutableStateOf<String?>(null) }
+    var netMessage by remember { mutableStateOf<String?>(null) }
+    val locationDenied = stringResource(R.string.net_location_denied)
+    val locationOff = stringResource(R.string.net_location_off)
+    val nameUnavailable = stringResource(R.string.net_name_unavailable)
+    fun revealName() {
+        if (!isLocationEnabled(context)) {
+            ssid = null; netMessage = locationOff
+        } else {
+            val name = readWifiSsid(context)
+            if (name != null) { ssid = name; netMessage = null } else { ssid = null; netMessage = nameUnavailable }
+        }
+    }
+    val locationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) revealName() else { ssid = null; netMessage = locationDenied }
+    }
+    val phoneLine = when (phone.type) {
+        PhoneConnectionType.WIFI -> phone.ipv4?.let { stringResource(R.string.net_this_phone_wifi_ip, it) } ?: stringResource(R.string.net_this_phone_wifi)
+        PhoneConnectionType.MOBILE -> phone.ipv4?.let { stringResource(R.string.net_this_phone_mobile_ip, it) } ?: stringResource(R.string.net_this_phone_mobile)
+        PhoneConnectionType.NONE -> stringResource(R.string.net_this_phone_none)
+    }
+    Column {
+        Text(
+            stringResource(R.string.net_title),
+            style = MaterialTheme.typography.titleSmall,
+            modifier = Modifier.padding(top = 24.dp),
+        )
+        Text(phoneLine, modifier = Modifier.padding(top = 8.dp))
+        ssid?.let { Text(stringResource(R.string.net_name_label, it), modifier = Modifier.padding(top = 4.dp)) }
+        if (isDifferentNetwork(phone.ipv4, phone.prefixLength, obsUrl)) {
+            Text(
+                stringResource(R.string.net_different_network),
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        }
+        netMessage?.let {
+            Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
+        }
+        OutlinedButton(
+            onClick = {
+                val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    Intent(Settings.Panel.ACTION_WIFI)
+                } else Intent(Settings.ACTION_WIFI_SETTINGS)
+                runCatching { context.startActivity(intent) }
+            },
+            modifier = Modifier.fillMaxWidth().padding(top = 12.dp).heightIn(min = 48.dp),
+        ) { Text(stringResource(R.string.net_wifi_settings)) }
+        TextButton(
+            onClick = {
+                val granted = androidx.core.content.ContextCompat.checkSelfPermission(
+                    context, Manifest.permission.ACCESS_FINE_LOCATION,
+                ) == PackageManager.PERMISSION_GRANTED
+                if (granted) revealName() else locationLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+            },
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp).heightIn(min = 48.dp),
+        ) { Text(stringResource(R.string.net_show_name)) }
     }
 }
