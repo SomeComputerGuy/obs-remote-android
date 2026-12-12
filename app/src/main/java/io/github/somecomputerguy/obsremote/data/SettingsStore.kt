@@ -3,7 +3,9 @@ package io.github.somecomputerguy.obsremote.data
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import java.security.InvalidKeyException
 import java.security.KeyStore
+import java.security.UnrecoverableKeyException
 import java.util.Base64
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -18,8 +20,10 @@ class SettingsStore(context: Context) {
             val url = prefs.getString(KEY_URL, null) ?: return null
             val ivText = prefs.getString(KEY_PW_IV, null)
             val ctText = prefs.getString(KEY_PW_CT, null)
-            if (ivText == null || ctText == null) {
+            if (ivText == null && ctText == null) {
                 ConnectionSettings(url, "")
+            } else if (ivText == null || ctText == null) {
+                ConnectionSettings(url, "", passwordUnreadable = true)
             } else {
                 try {
                     val key = existingKey() ?: throw IllegalStateException("no keystore key")
@@ -32,7 +36,7 @@ class SettingsStore(context: Context) {
                     val plain = cipher.doFinal(Base64.getDecoder().decode(ctText))
                     ConnectionSettings(url, String(plain, Charsets.UTF_8))
                 } catch (e: Exception) {
-                    ConnectionSettings(url, "")
+                    ConnectionSettings(url, "", passwordUnreadable = true)
                 }
             }
         } catch (e: Exception) {
@@ -40,51 +44,47 @@ class SettingsStore(context: Context) {
         }
     }
 
-    fun save(settings: ConnectionSettings) {
-        try {
+    fun save(settings: ConnectionSettings): Boolean {
+        return try {
             val editor = prefs.edit().putString(KEY_URL, settings.url)
             if (settings.password.isEmpty()) {
-                editor.remove(KEY_PW_IV).remove(KEY_PW_CT)
+                editor.remove(KEY_PW_IV).remove(KEY_PW_CT).commit()
             } else {
                 val encrypted = try {
                     encrypt(settings.password)
                 } catch (e: Exception) {
-                    try {
-                        keyStore().deleteEntry(ALIAS)
-                        encrypt(settings.password)
-                    } catch (e: Exception) {
-                        null
+                    if (e is InvalidKeyException || e is UnrecoverableKeyException) {
+                        try {
+                            keyStore().deleteEntry(ALIAS)
+                            encrypt(settings.password)
+                        } catch (e: Exception) {
+                            return false
+                        }
+                    } else {
+                        return false
                     }
                 }
-                if (encrypted != null) {
-                    editor.putString(KEY_PW_IV, encrypted.first)
-                    editor.putString(KEY_PW_CT, encrypted.second)
-                } else {
-                    editor.remove(KEY_PW_IV).remove(KEY_PW_CT)
-                }
+                editor.putString(KEY_PW_IV, encrypted.first)
+                    .putString(KEY_PW_CT, encrypted.second)
+                    .commit()
             }
-            editor.commit()
         } catch (e: Exception) {
-            try {
-                prefs.edit().putString(KEY_URL, settings.url)
-                    .remove(KEY_PW_IV).remove(KEY_PW_CT).commit()
-            } catch (e: Exception) {
-                // Best effort: save() must never throw.
-            }
+            false
         }
     }
 
-    fun clear() {
-        try {
+    fun clear(): Boolean {
+        val committed = try {
             prefs.edit().clear().commit()
         } catch (e: Exception) {
-            // Best effort: clear() must never throw.
+            false
         }
         try {
             keyStore().deleteEntry(ALIAS)
         } catch (e: Exception) {
             // Best effort: preferences are already gone, a leftover key is harmless.
         }
+        return committed
     }
 
     private fun encrypt(password: String): Pair<String, String> {
