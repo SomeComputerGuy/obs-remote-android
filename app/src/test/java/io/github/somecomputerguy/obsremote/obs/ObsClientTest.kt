@@ -64,6 +64,8 @@ private class FakeObs(
     var setFailComment: String? = null, var omitSceneListData: Boolean = false, var identifyBeforeHello: Boolean = false,
     var nullScenesResponse: Boolean = false, var authenticationRaw: String? = null,
     var holdAllSceneListResponses: Boolean = false,
+    var heldSceneListFails: Boolean = false,
+    var screenshotRaw: ((String) -> String)? = null,
 ) : WebSocketListener() {
     @Volatile var socket: WebSocket? = null
     @Volatile var identify: JSONObject? = null
@@ -161,7 +163,7 @@ private class FakeObs(
                     val resp = JSONObject()
                         .put("currentProgramSceneName", programScene ?: JSONObject.NULL)
                         .put("scenes", if (nullScenesResponse) JSONObject.NULL else sceneArray(scenes))
-                    val sendResp = { respond(ws, type, id, data = resp) }
+                    val sendResp = { if (heldSceneListFails) respond(ws, type, id, ok = false, code = 600, comment = "boom") else respond(ws, type, id, data = resp) }
                     if (holdAllSceneListResponses || (holdSceneListResponse && sceneListRequests == 1)) {
                         synchronized(heldSceneLists) { heldSceneLists += sendResp }
                         heldSceneListCount++
@@ -187,7 +189,8 @@ private class FakeObs(
             "GetSourceScreenshot" -> {
                 lastScreenshot = data
                 val w = data?.optInt("imageWidth", -1) ?: -1
-                if (screenshotFail || w < 8 || w > 4096) {
+                val rawFn = screenshotRaw
+                if (rawFn != null) ws.send(rawFn(id)) else if (screenshotFail || w < 8 || w > 4096) {
                     respond(ws, type, id, ok = false, code = 600, comment = "no screenshot")
                 } else {
                     val resp = JSONObject().put(
@@ -478,10 +481,11 @@ class ObsClientTest {
     }
 
     @Test
-    fun close4011And4010AreTerminal() = runBlocking {
+    fun close4011And4010And4012AreTerminal() = runBlocking {
         for ((code, message) in listOf(
             4011 to "OBS ended this session (kicked). Connect again from Settings.",
             4010 to "This OBS version speaks an unsupported protocol version.",
+            4012 to "Connection closed (4012): Unsupported feature",
         )) {
             val fake = FakeObs(closeAfterIdentify = code)
             val client = newClient()
@@ -1210,5 +1214,33 @@ class ObsClientTest {
         val d = awaitScenes(client) { it.programScene == "Cam" }
         assertTrue(d.programScene in d.scenes)
         client.setProgramScene("Cam"); assertEquals(rlo, fake.lastSetScene)
+    }
+
+    @Test fun oversizeScreenshotFrameWithoutPendingFailsConnection() = runBlocking {
+        val pad = "x".repeat(ObsClient.MAX_FRAME_CHARS + 1)
+        val frame = "{\"op\":7,\"d\":{\"requestType\":\"GetSourceScreenshot\",\"requestId\":\"no-such-id\",\"requestStatus\":{\"result\":true,\"code\":100},\"responseData\":{\"imageData\":\"$pad\"}}}"
+        val fake = FakeObs(messagesAfterIdentify = listOf(frame)); val client = newClient()
+        client.connect(startServer(fake), "testpassword"); val failed = awaitFailed(client)
+        assertFalse(failed.authFailed); assertEquals("Server sent a message that is too large", failed.message)
+    }
+
+    @Test fun oversizeSpacedScreenshotReturnsNullAndKeepsConnection() = runBlocking {
+        val fake = FakeObs(); val client = newClient()
+        client.connect(startServer(fake), "testpassword"); awaitConnected(client); awaitScenes(client) { it.scenes.isNotEmpty() }
+        val pad = "A".repeat(ObsClient.MAX_B64_CHARS + 1024)
+        fake.screenshotRaw = { id -> "{ \"op\" : 7, \"d\" : { \"requestType\" : \"GetSourceScreenshot\", \"requestId\" : \"$id\", \"requestStatus\" : {\"result\":true,\"code\":100}, \"responseData\" : {\"imageData\":\"data:image/jpg;base64,$pad\"} } }" }
+        assertNull(client.screenshot("Scene B", 4096)); assertEquals(ConnectionState.Connected, client.connection.value)
+        fake.screenshotRaw = null; assertArrayEquals(fake.screenshotBytes, client.screenshot("Scene B", 640))
+    }
+
+    @Test fun refreshWakeDuringAttemptDoesNotSkipBackoff() = runBlocking {
+        val fake = FakeObs(); val client = newClient()
+        client.connect(startServer(fake), "testpassword"); awaitConnected(client); awaitScenes(client) { it.programScene == "Scene B" }
+        fake.holdAllSceneListResponses = true; fake.heldSceneListFails = true; client.refresh()
+        withTimeout(5_000) { while (fake.heldSceneListCount < 1) kotlinx.coroutines.delay(10) }
+        val requests = fake.sceneListRequests
+        fake.sendEvent("SceneCreated", JSONObject().put("sceneName", "Scene D")); fake.releaseHeldSceneList()
+        kotlinx.coroutines.delay(400)
+        assertEquals(requests, fake.sceneListRequests); assertEquals(ConnectionState.Connected, client.connection.value)
     }
 }

@@ -177,7 +177,7 @@ class ObsClient(
     }
 
     suspend fun setProgramScene(name: String) {
-        request("SetCurrentProgramScene", JSONObject().put("sceneName", resolveSceneName(name)))
+        request("SetCurrentProgramScene", JSONObject(), sceneKey = "sceneName", sceneDisplay = name)
     }
 
     suspend fun screenshot(sourceName: String, width: Int): ByteArray? {
@@ -185,11 +185,11 @@ class ObsClient(
             val data = request(
                 "GetSourceScreenshot",
                 JSONObject()
-                    .put("sourceName", resolveSceneName(sourceName))
                     .put("imageFormat", "jpg")
                     // obs-websocket GetSourceScreenshot restricts imageWidth to 8..4096 (docs/generated/protocol.md).
                     .put("imageWidth", width.coerceIn(8, 4096))
                     .put("imageCompressionQuality", 70),
+                sceneKey = "sourceName", sceneDisplay = sourceName,
             )
             val raw = data.optString("imageData", "")
             if (raw.isEmpty()) null else withContext<ByteArray?>(Dispatchers.Default) {
@@ -206,18 +206,28 @@ class ObsClient(
         }
     }
 
-    private suspend fun request(type: String, data: JSONObject?, timeoutMs: Long = requestTimeoutMs): JSONObject {
+    private suspend fun request(type: String, data: JSONObject?, timeoutMs: Long = requestTimeoutMs, sceneKey: String? = null, sceneDisplay: String? = null): JSONObject {
         val id = UUID.randomUUID().toString()
         val deferred = CompletableDeferred<JSONObject>()
-        val d = JSONObject().put("requestType", type).put("requestId", id)
-        if (data != null) d.put("requestData", data)
-        val payload = JSONObject().put("op", 6).put("d", d).toString()
+        var payload = ""
+        var gen = -1
         val sock = synchronized(lock) {
             val s = socket
             if (s == null || _connection.value !is ConnectionState.Connected) throw IllegalStateException("Not connected")
             if (collectionChanging) throw ObsRequestException(-1, "Scene collection changing")
-            pending[id] = generation to deferred
+            gen = generation
+            if (sceneKey != null && sceneDisplay != null) data?.put(sceneKey, rawSceneNames[sceneDisplay] ?: sceneDisplay)
+            pending[id] = gen to deferred
+            val d = JSONObject().put("requestType", type).put("requestId", id)
+            if (data != null) d.put("requestData", data)
+            payload = JSONObject().put("op", 6).put("d", d).toString()
             s
+        }
+        synchronized(lock) {
+            if (socket !== sock || generation != gen || _connection.value !is ConnectionState.Connected) {
+                pending.remove(id); throw ObsRequestException(-1, "Connection closed")
+            }
+            if (collectionChanging) { pending.remove(id); throw ObsRequestException(-1, "Scene collection changing") }
         }
         // OkHttp send() only enqueues onto its writer thread and returns at once; the timeout bounds the reply wait.
         val sent = try { sock.send(payload) } catch (e: Exception) { false } catch (e: Error) { pending.remove(id); throw e }
@@ -233,8 +243,6 @@ class ObsClient(
             pending.remove(id)
         }
     }
-
-    private fun resolveSceneName(name: String): String = synchronized(lock) { rawSceneNames[name] ?: name }
 
     private fun failPending(message: String, onlyGen: Int? = null) {
         val doomed = synchronized(lock) {
@@ -259,6 +267,12 @@ class ObsClient(
             refreshInitial = initial
             refreshJob = scope.launch { refreshLoop(gen) }
         }
+    }
+
+    private fun freshWake(myJob: Job?): CompletableDeferred<Unit> {
+        val wake = CompletableDeferred<Unit>()
+        synchronized(lock) { if (refreshJob === myJob) { refreshDirty = true; refreshWake = wake } }
+        return wake
     }
 
     private suspend fun refreshLoop(gen: Int) {
@@ -288,10 +302,10 @@ class ObsClient(
                         failInitialLoad(gen, ObsRequestException(-1, "Timed out loading scene list"))
                     } else {
                         val myJob = currentCoroutineContext()[Job]
-                        synchronized(lock) { if (refreshJob === myJob) refreshDirty = true }
+                        val waitWake = freshWake(myJob)
                         val remainingMs = if (initial && deadlineNs != 0L)
                             (TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime())).coerceAtLeast(1L) else 1_000L
-                        try { withTimeout(minOf(1_000L, remainingMs)) { wake.await() } } catch (e: TimeoutCancellationException) { }
+                        try { withTimeout(minOf(1_000L, remainingMs)) { waitWake.await() } } catch (e: TimeoutCancellationException) { }
                     }
                 } else if (!stale) {
                     failures++
@@ -299,9 +313,9 @@ class ObsClient(
                         failInitialLoad(gen, e)
                     } else {
                         val myJob = currentCoroutineContext()[Job]
-                        synchronized(lock) { if (refreshJob === myJob) refreshDirty = true }
+                        val waitWake = freshWake(myJob)
                         val backoff = when (failures) { 1 -> 1_000L; 2 -> 2_000L; 3 -> 5_000L; else -> 10_000L }
-                        try { withTimeout(backoff) { wake.await() } } catch (e: TimeoutCancellationException) { }
+                        try { withTimeout(backoff) { waitWake.await() } } catch (e: TimeoutCancellationException) { }
                     }
                 }
             }
@@ -397,19 +411,11 @@ class ObsClient(
         return clean(text.replace(url, hp).replace(URL_LIKE) { hp })
     }
 
-    private fun oversizeRequestId(text: String): String? {
-        for (prefix in listOf("\"requestId\":\"", "\"requestId\": \"")) {
-            val i = text.indexOf(prefix); if (i < 0) continue
-            val s = i + prefix.length; val e = text.indexOf('"', s); if (e > s) return text.substring(s, e)
-        }
-        return null
-    }
-
-    private fun malformedFrame(gen: Int): WebSocket? {
+    private fun malformedFrame(gen: Int, failNow: Boolean = false): WebSocket? {
         var toCancel: WebSocket? = null
         synchronized(lock) {
-            if (gen != generation || terminalLatch || !identified) return null
-            if (++malformedStreak >= 3) {
+            if (gen != generation || terminalLatch || (!identified && !failNow)) return null
+            if (failNow || ++malformedStreak >= 3) {
                 terminalLatch = true; identified = false; malformedStreak = 0
                 toCancel = socket; socket = null; clearScenesLocked()
                 _connection.value = ConnectionState.Failed("Server sent invalid messages", false)
@@ -489,9 +495,20 @@ class ObsClient(
 
         override fun onMessage(webSocket: WebSocket, text: String) {
             if (text.length > MAX_FRAME_CHARS) {
-                val rid = oversizeRequestId(text)
-                val deferred = rid?.let { id -> synchronized(lock) { val p = pending[id]; if (p != null && p.first == gen) { pending.remove(id); p.second } else null } }
-                if (deferred != null || text.contains("\"requestType\":\"GetSourceScreenshot\"") || text.contains("\"requestType\": \"GetSourceScreenshot\"")) {
+                var deferred: CompletableDeferred<JSONObject>? = null
+                if (text.length <= MAX_EXEMPT_FRAME_CHARS) {
+                    val d = try {
+                        val msg = JSONObject(text)
+                        if (msg.optInt("op", -1) == 7) msg.optJSONObject("d") else null
+                    } catch (e: Exception) { null } catch (e: OutOfMemoryError) { null }
+                    if (d?.optString("requestType") == "GetSourceScreenshot") {
+                        val rid = d.optString("requestId")
+                        if (rid.isNotEmpty()) deferred = synchronized(lock) {
+                            val p = pending[rid]; if (p != null && p.first == gen) { pending.remove(rid); p.second } else null
+                        }
+                    }
+                }
+                if (deferred != null) {
                     synchronized(lock) { if (gen == generation && !terminalLatch) malformedStreak = 0 }
                     deferred?.completeExceptionally(ObsRequestException(-1, "Message too large"))
                     return
@@ -511,7 +528,10 @@ class ObsClient(
                 }
                 return
             }
-            val msg: JSONObject? = try { JSONObject(text) } catch (e: Exception) { null } catch (e: StackOverflowError) { null }
+            val msg: JSONObject? = try { JSONObject(text) } catch (e: OutOfMemoryError) {
+                malformedFrame(gen, failNow = true)?.also { failPending("Invalid message", gen); it.cancel() }
+                return
+            } catch (e: Exception) { null } catch (e: StackOverflowError) { null }
             val d = msg?.optJSONObject("d")
             if (msg == null || d == null) {
                 malformedFrame(gen)?.also { failPending("Invalid message", gen); it.cancel() }
@@ -690,6 +710,7 @@ class ObsClient(
                 4009 -> ConnectionState.Failed("Wrong password", true)
                 4010 -> ConnectionState.Failed("This OBS version speaks an unsupported protocol version.", true)
                 4011 -> ConnectionState.Failed("OBS ended this session (kicked). Connect again from Settings.", true)
+                4012 -> ConnectionState.Failed(closeMessage(code, reason), true)
                 1000 -> ConnectionState.Disconnected
                 else -> ConnectionState.Failed(closeMessage(code, reason), false)
             }
@@ -698,6 +719,7 @@ class ObsClient(
 
     companion object {
         internal const val MAX_FRAME_CHARS = 8_000_000
+        internal const val MAX_EXEMPT_FRAME_CHARS = 8_065_536
         internal const val MAX_B64_CHARS = 8_000_000
         private val WS_RUN = Regex("\\s+"); private val CTRL_FMT = Regex("[\\p{Cc}\\p{Cf}]"); private val URL_LIKE = Regex("""\S+://\S+""")
 
