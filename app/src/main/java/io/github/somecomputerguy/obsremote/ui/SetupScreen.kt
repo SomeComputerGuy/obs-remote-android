@@ -56,12 +56,13 @@ fun SetupScreen(viewModel: AppViewModel) {
     val formError by viewModel.formError.collectAsStateWithLifecycle()
     val address by viewModel.setupAddress.collectAsStateWithLifecycle()
     val password by viewModel.setupPassword.collectAsStateWithLifecycle()
+    val setupVisit by viewModel.setupVisit.collectAsStateWithLifecycle()
     var showPassword by remember { mutableStateOf(false) }
-    var addressError by rememberSaveable { mutableStateOf<String?>(null) }
+    var addressError by rememberSaveable(setupVisit) { mutableStateOf<String?>(null) }
     var showForgetConfirm by remember { mutableStateOf(false) }
     val passwordFocus = remember { FocusRequester() }
     var showScanner by rememberSaveable { mutableStateOf(false) }
-    var cameraError by rememberSaveable { mutableStateOf<String?>(null) }
+    var cameraError by rememberSaveable(setupVisit) { mutableStateOf<String?>(null) }
     val cameraNeeded = stringResource(R.string.camera_permission_needed)
     val cameraUnavailable = stringResource(R.string.camera_unavailable)
     val context = LocalContext.current
