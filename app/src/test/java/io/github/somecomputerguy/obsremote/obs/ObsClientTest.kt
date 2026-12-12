@@ -8,6 +8,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
 import okhttp3.Response
 import okhttp3.WebSocket
@@ -43,15 +44,30 @@ private class FakeObs(
     var failSetCode: Int? = null,
     var holdSetResponse: Boolean = false,
     var screenshotBytes: ByteArray = byteArrayOf(10, 20, 30, 40, 50, -1, 0, 127),
+    var expectedAuthentication: String? = null,
+    var failSceneList: Boolean = false,
+    var sendHello: Boolean = true,
+    var screenshotData: String? = null,
+    var screenshotFail: Boolean = false,
 ) : WebSocketListener() {
     @Volatile var socket: WebSocket? = null
     @Volatile var identify: JSONObject? = null
     @Volatile var lastSetScene: String? = null
     val identifyReceived = CompletableDeferred<Unit>()
     val setSceneReceived = CompletableDeferred<Unit>()
+    val closedReceived = CompletableDeferred<Unit>()
+
+    override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+        closedReceived.complete(Unit)
+    }
+
+    override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+        closedReceived.complete(Unit)
+    }
 
     override fun onOpen(webSocket: WebSocket, response: Response) {
         socket = webSocket
+        if (!sendHello) return
         val d = JSONObject()
             .put("obsStudioVersion", "30.2.2")
             .put("obsWebSocketVersion", "5.5.2")
@@ -72,6 +88,11 @@ private class FakeObs(
             1 -> {
                 identify = d
                 identifyReceived.complete(Unit)
+                val expected = expectedAuthentication
+                if (expected != null && d.optString("authentication") != expected) {
+                    webSocket.close(4009, "Authentication failed")
+                    return
+                }
                 val close = closeAfterIdentify
                 if (close != null) {
                     webSocket.close(close, "closing")
@@ -104,10 +125,14 @@ private class FakeObs(
         val data = d.optJSONObject("requestData")
         when (type) {
             "GetSceneList" -> {
-                val resp = JSONObject()
-                    .put("currentProgramSceneName", programScene ?: JSONObject.NULL)
-                    .put("scenes", sceneArray(scenes))
-                respond(ws, type, id, data = resp)
+                if (failSceneList) {
+                    respond(ws, type, id, ok = false, code = 600, comment = "boom")
+                } else {
+                    val resp = JSONObject()
+                        .put("currentProgramSceneName", programScene ?: JSONObject.NULL)
+                        .put("scenes", sceneArray(scenes))
+                    respond(ws, type, id, data = resp)
+                }
             }
             "SetCurrentProgramScene" -> {
                 lastSetScene = data?.optString("sceneName")
@@ -121,11 +146,16 @@ private class FakeObs(
                 }
             }
             "GetSourceScreenshot" -> {
-                val resp = JSONObject().put(
-                    "imageData",
-                    "data:image/jpg;base64," + Base64.getEncoder().encodeToString(screenshotBytes),
-                )
-                respond(ws, type, id, data = resp)
+                if (screenshotFail) {
+                    respond(ws, type, id, ok = false, code = 600, comment = "no screenshot")
+                } else {
+                    val resp = JSONObject().put(
+                        "imageData",
+                        screenshotData ?: "data:image/jpg;base64," +
+                            Base64.getEncoder().encodeToString(screenshotBytes),
+                    )
+                    respond(ws, type, id, data = resp)
+                }
             }
             else -> respond(ws, type, id)
         }
@@ -157,10 +187,14 @@ class ObsClientTest {
         return server.url("/").toString().replaceFirst("http://", "ws://")
     }
 
-    private fun newClient(): ObsClient {
+    private fun newClient(
+        requestTimeoutMs: Long = 10_000L,
+        identifyTimeoutMs: Long = 10_000L,
+    ): ObsClient {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         scopes += scope
-        return ObsClient(scope).also { clients += it }
+        return ObsClient(scope, requestTimeoutMs = requestTimeoutMs, identifyTimeoutMs = identifyTimeoutMs)
+            .also { clients += it }
     }
 
     private suspend fun awaitConnected(client: ObsClient) {
@@ -203,9 +237,10 @@ class ObsClientTest {
 
     @Test
     fun wrongPasswordFailsWithAuthFailed() = runBlocking {
-        val fake = FakeObs(closeAfterIdentify = 4009)
+        // FakeObs verifies the authentication string for "testpassword" and rejects others with 4009.
+        val fake = FakeObs(expectedAuthentication = "dcZqJ2YGSFz3S+FGqE35p+YQicfUQd4MxuGZgkBqz+w=")
         val client = newClient()
-        client.connect(startServer(fake), "testpassword")
+        client.connect(startServer(fake), "wrongpassword")
         val failed = awaitFailed(client)
         assertTrue(failed.authFailed)
         assertEquals("Wrong password", failed.message)
@@ -285,9 +320,10 @@ class ObsClientTest {
         val result = async { runCatching { client.setProgramScene("Scene A") } }
         withTimeout(5_000) { fake.setSceneReceived.await() }
         assertTrue(fake.socket?.close(1000, "bye") ?: false)
-        val r = result.await()
+        val r = withTimeout(2_000) { result.await() }
         assertTrue(r.isFailure)
         assertTrue(r.exceptionOrNull() is ObsRequestException)
+        assertEquals("Connection closed", r.exceptionOrNull()?.message)
         withTimeout(5_000) { client.connection.first { it !is ConnectionState.Connected } }
         Unit
     }
@@ -300,5 +336,176 @@ class ObsClientTest {
         val failed = awaitFailed(client, timeoutMs = 20_000)
         assertFalse(failed.authFailed)
         assertTrue(failed.message.startsWith("Can't connect to 127.0.0.1:$port"))
+    }
+
+    @Test
+    fun hostPortForUsesSchemeDefaultsAndBracketsIpv6() {
+        assertEquals("h:4455", ObsClient.hostPortFor("ws://h"))
+        assertEquals("h:443", ObsClient.hostPortFor("wss://h"))
+        assertEquals("[fd00::1]:4455", ObsClient.hostPortFor("ws://[fd00::1]:4455"))
+        assertEquals("h:8443", ObsClient.hostPortFor("wss://h:8443/"))
+    }
+
+    @Test
+    fun wssUnreachableMessageUsesExplicitPort() = runBlocking {
+        val port = ServerSocket(0).use { it.localPort }
+        val client = newClient()
+        client.connect("wss://127.0.0.1:$port/", "")
+        val failed = awaitFailed(client, timeoutMs = 20_000)
+        assertFalse(failed.authFailed)
+        assertTrue(failed.message.startsWith("Can't connect to 127.0.0.1:$port"))
+    }
+
+    @Test
+    fun invalidUrlFailsWithoutCrashing() = runBlocking {
+        val client = newClient()
+        client.connect("ws://[fe80::1%25wlan0]:4455/", "")
+        val failed = awaitFailed(client)
+        assertFalse(failed.authFailed)
+        assertTrue(failed.message.startsWith("Invalid server address:"))
+    }
+
+    @Test
+    fun failedFirstSceneListFailsConnection() = runBlocking {
+        val fake = FakeObs(failSceneList = true)
+        val client = newClient()
+        client.connect(startServer(fake), "testpassword")
+        val failed = awaitFailed(client)
+        assertFalse(failed.authFailed)
+        assertTrue(failed.message.startsWith("Couldn't load the scene list:"))
+        assertEquals(SceneState(), client.scenes.value)
+    }
+
+    @Test
+    fun handshakeWatchdogFailsWhenHelloNeverArrives() = runBlocking {
+        val fake = FakeObs(sendHello = false)
+        val client = newClient(identifyTimeoutMs = 300)
+        client.connect(startServer(fake), "testpassword")
+        val failed = awaitFailed(client)
+        assertFalse(failed.authFailed)
+        assertTrue(failed.message.contains("Timed out connecting"))
+    }
+
+    @Test
+    fun close4011And4010AreTerminal() = runBlocking {
+        for ((code, message) in listOf(
+            4011 to "OBS ended this session (kicked). Connect again from Settings.",
+            4010 to "This OBS version speaks an unsupported protocol version.",
+        )) {
+            val fake = FakeObs(closeAfterIdentify = code)
+            val client = newClient()
+            client.connect(startServer(fake), "testpassword")
+            val failed = awaitFailed(client)
+            assertTrue(failed.authFailed)
+            assertEquals(message, failed.message)
+            assertEquals(SceneState(), client.scenes.value)
+        }
+    }
+
+    @Test
+    fun wrongPasswordTerminalStateIsLatched() = runBlocking {
+        val fake = FakeObs(expectedAuthentication = "dcZqJ2YGSFz3S+FGqE35p+YQicfUQd4MxuGZgkBqz+w=")
+        val server = MockWebServer()
+        server.enqueue(MockResponse().withWebSocketUpgrade(fake))
+        servers += server
+        val client = newClient()
+        client.connect(server.url("/").toString().replaceFirst("http://", "ws://"), "wrongpassword")
+        val failed = awaitFailed(client)
+        assertEquals("Wrong password", failed.message)
+        server.shutdown()
+        delay(300)
+        assertEquals(failed, client.connection.value)
+    }
+
+    @Test
+    fun secondConnectReplacesFirstAndStaleCloseIsIgnored() = runBlocking {
+        val fake1 = FakeObs()
+        val client = newClient()
+        client.connect(startServer(fake1), "testpassword")
+        awaitConnected(client)
+        awaitScenes(client) { it.scenes.isNotEmpty() }
+        val fake2 = FakeObs(
+            scenes = listOf("Only" to 0),
+            programScene = "Only",
+        )
+        client.connect(startServer(fake2), "testpassword")
+        val state = awaitScenes(client) { it.scenes == listOf("Only") }
+        assertEquals("Only", state.programScene)
+        withTimeout(5_000) { fake1.closedReceived.await() }
+        delay(300)
+        assertTrue(client.connection.value is ConnectionState.Connected)
+        assertEquals(listOf("Only"), client.scenes.value.scenes)
+    }
+
+    @Test
+    fun disconnectFailsPendingAndLandsInDisconnected() = runBlocking {
+        val fake = FakeObs(holdSetResponse = true)
+        val client = newClient()
+        client.connect(startServer(fake), "testpassword")
+        awaitConnected(client)
+        val result = async { runCatching { client.setProgramScene("Scene A") } }
+        withTimeout(5_000) { fake.setSceneReceived.await() }
+        client.disconnect()
+        val r = withTimeout(2_000) { result.await() }
+        assertTrue(r.isFailure)
+        assertEquals("Disconnected", r.exceptionOrNull()?.message)
+        assertEquals(ConnectionState.Disconnected, client.connection.value)
+        assertEquals(SceneState(), client.scenes.value)
+    }
+
+    @Test
+    fun requestTimesOutWithShortTimeoutParam() = runBlocking {
+        val fake = FakeObs(holdSetResponse = true)
+        val client = newClient(requestTimeoutMs = 300)
+        client.connect(startServer(fake), "testpassword")
+        awaitConnected(client)
+        val result = async { runCatching { client.setProgramScene("Scene A") } }
+        withTimeout(5_000) { fake.setSceneReceived.await() }
+        val r = withTimeout(2_000) { result.await() }
+        assertTrue(r.isFailure)
+        assertEquals("Timed out", r.exceptionOrNull()?.message)
+    }
+
+    @Test
+    fun sceneCreatedEventTriggersRefresh() = runBlocking {
+        val fake = FakeObs()
+        val client = newClient()
+        client.connect(startServer(fake), "testpassword")
+        awaitConnected(client)
+        awaitScenes(client) { it.programScene == "Scene B" }
+        fake.scenes = listOf("Scene A" to 0, "Scene B" to 1, "Scene C" to 2, "Scene D" to 3)
+        fake.programScene = "Scene D"
+        fake.sendEvent("SceneCreated", JSONObject().put("sceneName", "Scene D"))
+        val state = awaitScenes(client) { it.scenes.contains("Scene D") }
+        assertEquals(listOf("Scene D", "Scene C", "Scene B", "Scene A"), state.scenes)
+        assertEquals("Scene D", state.programScene)
+    }
+
+    @Test
+    fun screenshotPayloadCases() = runBlocking {
+        suspend fun shot(data: String?, failResponse: Boolean): ByteArray? {
+            val fake = FakeObs(screenshotData = data, screenshotFail = failResponse)
+            val client = newClient()
+            client.connect(startServer(fake), "testpassword")
+            awaitConnected(client)
+            return client.screenshot("Scene B", 640)
+        }
+        val bytes = byteArrayOf(1, 2, 3, 4)
+        assertArrayEquals(bytes, shot(Base64.getEncoder().encodeToString(bytes), false))
+        assertNull(shot("", false))
+        assertNull(shot("====", false))
+        assertNull(shot(null, true))
+    }
+
+    @Test
+    fun scenesClearedAfterServerClose() = runBlocking {
+        val fake = FakeObs()
+        val client = newClient()
+        client.connect(startServer(fake), "testpassword")
+        awaitConnected(client)
+        awaitScenes(client) { it.scenes.isNotEmpty() }
+        assertTrue(fake.socket?.close(1000, "bye") ?: false)
+        withTimeout(5_000) { client.connection.first { it !is ConnectionState.Connected } }
+        assertEquals(SceneState(), client.scenes.value)
     }
 }
