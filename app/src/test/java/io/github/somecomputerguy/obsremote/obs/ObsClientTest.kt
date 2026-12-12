@@ -62,6 +62,7 @@ private class FakeObs(
     var messagesAfterIdentify: List<String> = emptyList(),
     var omitSetRequestStatus: Boolean = false,
     var setFailComment: String? = null, var omitSceneListData: Boolean = false, var identifyBeforeHello: Boolean = false,
+    var nullScenesResponse: Boolean = false, var authenticationRaw: String? = null,
 ) : WebSocketListener() {
     @Volatile var socket: WebSocket? = null
     @Volatile var identify: JSONObject? = null
@@ -93,7 +94,8 @@ private class FakeObs(
             .put("obsWebSocketVersion", "5.5.2")
             .put("rpcVersion", 1)
         if (authRequired) {
-            d.put("authentication", authenticationOverride ?: JSONObject().put("challenge", "mychallenge456=").put("salt", "mysalt123="))
+            val authVal: Any = authenticationRaw ?: authenticationOverride ?: JSONObject().put("challenge", "mychallenge456=").put("salt", "mysalt123=")
+            d.put("authentication", authVal)
         }
         val hello = JSONObject().put("op", 0).put("d", d).toString()
         webSocket.send(hello)
@@ -156,7 +158,7 @@ private class FakeObs(
                 } else {
                     val resp = JSONObject()
                         .put("currentProgramSceneName", programScene ?: JSONObject.NULL)
-                        .put("scenes", sceneArray(scenes))
+                        .put("scenes", if (nullScenesResponse) JSONObject.NULL else sceneArray(scenes))
                     val sendResp = { respond(ws, type, id, data = resp) }
                     if (holdSceneListResponse && sceneListRequests == 1) {
                         heldSceneList = sendResp
@@ -906,5 +908,37 @@ class ObsClientTest {
         try { client.setProgramScene("Scene A") } catch (e: Exception) { fail("deep frame broke the connection: $e") }
         withTimeout(5_000) { fake.setSceneReceived.await() }
         assertEquals(ConnectionState.Connected, client.connection.value)
+    }
+
+    @Test fun nullScenesFailsLoadAndNullEventLeavesList() = runBlocking {
+        val fake = FakeObs(nullScenesResponse = true); val client = newClient()
+        client.connect(startServer(fake), "testpassword"); val failed = awaitFailed(client)
+        assertFalse(failed.authFailed); assertFalse(client.initialLoadComplete.value)
+        assertTrue(failed.message.startsWith("Couldn't load the scene list: Missing scenes"))
+        val fake2 = FakeObs(); val client2 = newClient()
+        client2.connect(startServer(fake2), "testpassword"); awaitConnected(client2); awaitScenes(client2) { it.scenes.isNotEmpty() }
+        fake2.sendEvent("SceneListChanged", JSONObject().put("scenes", JSONObject.NULL))
+        fake2.sendEvent("CurrentProgramSceneChanged", JSONObject().put("sceneName", "Scene C"))
+        assertEquals(listOf("Scene C", "Scene B", "Scene A"), awaitScenes(client2) { it.programScene == "Scene C" }.scenes)
+    }
+
+    @Test fun helloAuthenticationNotAnObjectIsProtocolError() = runBlocking {
+        val fake = FakeObs(authenticationRaw = "required"); val client = newClient()
+        client.connect(startServer(fake), "testpassword"); val failed = awaitFailed(client)
+        assertFalse(failed.authFailed); assertEquals("Server sent invalid authentication data", failed.message); assertNull(fake.identify)
+    }
+
+    @Test fun initialLoadCompleteOnlyAfterSnapshotAndEmptyCompletes() = runBlocking {
+        val fake = FakeObs(holdSceneListResponse = true); val client = newClient()
+        client.connect(startServer(fake), "testpassword"); awaitConnected(client)
+        withTimeout(5_000) { fake.sceneListReceived.await() }; assertFalse(client.initialLoadComplete.value)
+        fake.sendEvent("CurrentProgramSceneChanged", JSONObject().put("sceneName", "Scene C"))
+        awaitScenes(client) { it.programScene == "Scene C" }
+        assertFalse(client.initialLoadComplete.value); assertTrue(client.scenes.value.scenes.isEmpty())
+        fake.releaseHeldSceneList(); withTimeout(5_000) { client.initialLoadComplete.first { it } }
+        client.disconnect(); assertFalse(client.initialLoadComplete.value)
+        val fake2 = FakeObs(scenes = emptyList(), programScene = null); val client2 = newClient()
+        client2.connect(startServer(fake2), "testpassword"); awaitConnected(client2)
+        withTimeout(5_000) { client2.initialLoadComplete.first { it } }; assertEquals(SceneState(), client2.scenes.value)
     }
 }

@@ -40,7 +40,8 @@ fun QrScanScreen(onResult: (ConnectionSettings) -> Unit, onClose: () -> Unit, on
     val provider = remember { mutableStateOf<ProcessCameraProvider?>(null) }
     val handled = remember { AtomicBoolean(false) }
     val closed = remember { AtomicBoolean(false) }
-    var notObs by remember { mutableStateOf(0) }
+    val notObsShown = remember { AtomicBoolean(false) }
+    var notObs by remember { mutableStateOf(false) }
     val previewView = remember(context) { PreviewView(context).apply { scaleType = PreviewView.ScaleType.FILL_CENTER } }
     val preview = remember(previewView) { Preview.Builder().build().also { it.setSurfaceProvider(previewView.surfaceProvider) } }
     val analysis = remember(executor) {
@@ -52,7 +53,9 @@ fun QrScanScreen(onResult: (ConnectionSettings) -> Unit, onClose: () -> Unit, on
                     try {
                         val text = if (handled.get()) null else decodeQr(image, reader, hints)
                         val parsed = text?.let { ObsConnectUri.parse(it) }
-                        if (text != null && parsed == null) main.execute { if (!closed.get()) notObs++ }
+                        if (text != null && parsed == null && !notObsShown.get()) main.execute {
+                            if (!closed.get()) { notObsShown.set(true); notObs = true }
+                        }
                         if (parsed != null && !closed.get() && handled.compareAndSet(false, true)) main.execute {
                             if (!closed.get()) { provider.value?.unbindAll(); onResult(parsed) }
                         }
@@ -80,13 +83,13 @@ fun QrScanScreen(onResult: (ConnectionSettings) -> Unit, onClose: () -> Unit, on
         provider.value = p
         if (owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) bindCamera()
     }
-    LaunchedEffect(notObs) { if (notObs > 0) { delay(2000); notObs = 0 } }
+    LaunchedEffect(notObs) { if (notObs) { delay(2000); notObsShown.set(false); notObs = false } }
     BackHandler { closed.set(true); provider.value?.unbindAll(); onClose() }
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
         Column(Modifier.align(Alignment.TopCenter).fillMaxWidth().systemBarsPadding().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Text(stringResource(R.string.scan_qr_hint), color = Color.White, modifier = Modifier.background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(8.dp)).padding(horizontal = 12.dp, vertical = 8.dp))
-            if (notObs > 0) Text(stringResource(R.string.not_obs_code), color = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.padding(top = 12.dp).background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.9f), RoundedCornerShape(8.dp)).padding(horizontal = 12.dp, vertical = 8.dp))
+            if (notObs) Text(stringResource(R.string.not_obs_code), color = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.padding(top = 12.dp).background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.9f), RoundedCornerShape(8.dp)).padding(horizontal = 12.dp, vertical = 8.dp))
         }
         Button(onClick = { closed.set(true); provider.value?.unbindAll(); onClose() }, modifier = Modifier.align(Alignment.BottomCenter).systemBarsPadding().padding(24.dp)) { Text(stringResource(R.string.cancel)) }
     }

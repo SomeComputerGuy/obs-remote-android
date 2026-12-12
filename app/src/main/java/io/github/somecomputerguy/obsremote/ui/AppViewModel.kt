@@ -7,6 +7,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.somecomputerguy.obsremote.ConnectionManager
+import io.github.somecomputerguy.obsremote.savedCredentialsFailed
 import io.github.somecomputerguy.obsremote.R
 import io.github.somecomputerguy.obsremote.obs.ConnectionState
 import io.github.somecomputerguy.obsremote.obs.ObsRequestException
@@ -20,6 +21,9 @@ internal fun isPasswordAuthError(message: String): Boolean =
     message == "Wrong password" || message == "Password required"
 
 internal fun previewRequestWidth(px: Int, fallback: Int): Int = if (px <= 0) fallback else px.coerceAtMost(960)
+
+internal fun mayAutoEnsureOnStart(enteredForegroundOnce: Boolean, wasStopped: Boolean): Boolean =
+    !enteredForegroundOnce || wasStopped
 
 internal fun screenshotSampleSize(srcWidth: Int, srcHeight: Int, requestedWidth: Int): Int {
     if (requestedWidth <= 0 || srcWidth <= 0 || srcHeight <= 0) return 0
@@ -59,6 +63,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var previewWidthPx = 640
     private var previewJob: Job? = null
     private var screenDecided = false
+    private var enteredForegroundOnce = false
+    private var wasStopped = false
     private var lastProgramScene: String? = null
 
     init {
@@ -154,13 +160,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             _screen.value = UiScreen.Setup
             return
         }
+        val mayEnsure = mayAutoEnsureOnStart(enteredForegroundOnce, wasStopped)
+        enteredForegroundOnce = true; wasStopped = false
         if (_screen.value == UiScreen.Main) {
             if (target.passwordUnreadable) {
                 _screen.value = UiScreen.Setup
                 _authError.value = string(R.string.password_unreadable); _formError.value = null
             } else if (manager.connection.value is ConnectionState.Connected) {
-                manager.refresh()
-            } else {
+                if (mayEnsure) manager.refresh()
+            } else if (mayEnsure) {
                 manager.ensureConnected()
             }
         }
@@ -169,6 +177,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onStop() {
         foreground.value = false
+        wasStopped = true
         _preview.value = null
         previewJob?.cancel(); previewJob = null
     }
@@ -191,7 +200,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun cancelSetup() {
+        val before = manager.connection.value
+        val savedFailed = savedCredentialsFailed(before, manager.draft.value, manager.savedSettings.value)
         manager.cancelDraft()
+        if (savedFailed) {
+            (before as? ConnectionState.Failed)?.message?.let { setAuthFailure(it) }
+            _screen.value = UiScreen.Setup
+            return
+        }
         val target = manager.savedSettings.value
         if (target == null) {
             _authError.value = null; _formError.value = null

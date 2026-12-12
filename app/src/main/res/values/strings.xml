@@ -21,8 +21,6 @@
     <string name="status_connected">Connected to %1$s</string>
     <string name="status_connected_generic">Connected</string>
     <string name="status_disconnected">Disconnected</string>
-    <string name="status_failed">Connection failed: %1$s</string>
-    <string name="cant_connect">Can\'t connect: %1$s</string>
     <string name="not_connected">Not connected</string>
     <string name="no_preview">No preview</string>
     <string name="program_label">Program: %1$s</string>
