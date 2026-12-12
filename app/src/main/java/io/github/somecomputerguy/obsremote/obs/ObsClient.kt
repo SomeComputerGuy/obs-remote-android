@@ -61,6 +61,7 @@ class ObsClient(
     private val pending = ConcurrentHashMap<String, Pair<Int, CompletableDeferred<JSONObject>>>()
     private var rawSceneNames: Map<String, String> = emptyMap()
     private var programRawName: String? = null
+    private var programEventVersion = 0L
 
     fun connect(url: String, password: String) {
         val gen: Int
@@ -364,9 +365,11 @@ class ObsClient(
                 when {
                     gen != generation || terminalLatch -> true
                     eventVersion == versionAtRequest || (deadlineNs == 0L && ++stale >= 5) -> {
-                        _scenes.value = snapshot
-                        rawSceneNames = rawWithProgram
-                        programRawName = programRaw
+                        val keepRaw = programRawName?.takeIf { programEventVersion > versionAtRequest && it in rawMap.values }
+                        val keepDisplay = keepRaw?.let { uniqueDisplayName(it, rawMap) }
+                        _scenes.value = if (keepDisplay != null) snapshot.copy(programScene = keepDisplay) else snapshot
+                        rawSceneNames = if (keepRaw != null && keepDisplay != null) rawMap + (keepDisplay to keepRaw) else rawWithProgram
+                        programRawName = keepRaw ?: programRaw
                         _initialLoadComplete.value = true
                         true
                     }
@@ -383,6 +386,7 @@ class ObsClient(
         _scenes.value = SceneState()
         rawSceneNames = emptyMap()
         programRawName = null
+        programEventVersion = 0L
         _initialLoadComplete.value = false
     }
 
@@ -430,7 +434,7 @@ class ObsClient(
     private fun uniqueDisplayName(raw: String, taken: Map<String, String>, takenNames: Set<String> = taken.keys, byRaw: MutableMap<String, String>? = null, nextSuffix: MutableMap<String, Int>? = null): String? {
         byRaw?.get(raw)?.let { return it }
         if (byRaw == null) taken.entries.firstOrNull { it.value == raw }?.let { return it.key }
-        val base = sanitizeSceneName(raw).ifEmpty { return null }
+        val base = sanitizeSceneName(raw).ifEmpty { "(unnamed scene)" }
         var display = base
         if (display in takenNames) {
             var n = nextSuffix?.getOrDefault(base, 2) ?: 2
@@ -634,6 +638,7 @@ class ObsClient(
                     val display = if (raw.isEmpty()) null else if (rawSceneNames === snap.first) progSnap else uniqueDisplayName(raw, rawSceneNames)
                     if (display != null) {
                         eventVersion++
+                        programEventVersion = eventVersion
                         _scenes.update { it.copy(programScene = display) }
                         rawSceneNames += display to raw
                         programRawName = raw
