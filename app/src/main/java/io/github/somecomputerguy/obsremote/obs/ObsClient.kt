@@ -38,6 +38,9 @@ class ObsClient(
     private val _scenes = MutableStateFlow(SceneState())
     val scenes: StateFlow<SceneState> = _scenes.asStateFlow()
 
+    private val _initialLoadComplete = MutableStateFlow(false)
+    val initialLoadComplete: StateFlow<Boolean> = _initialLoadComplete.asStateFlow()
+
     private val lock = Any()
     @Volatile private var socket: WebSocket? = null
     private var generation = 0
@@ -72,7 +75,7 @@ class ObsClient(
             socket = null
             toFail = pending.values.map { it.second }
             pending.clear()
-            _scenes.value = SceneState()
+            clearScenesLocked()
             _connection.value = ConnectionState.Connecting
         }
         old?.cancel()
@@ -86,7 +89,7 @@ class ObsClient(
             synchronized(lock) {
                 if (gen == generation && !terminalLatch) {
                     terminalLatch = true
-                    _scenes.value = SceneState()
+                    clearScenesLocked()
                     _connection.value = ConnectionState.Failed("Invalid server address: ${e.message?.takeIf { it.isNotBlank() } ?: url}", false)
                 }
             }
@@ -104,7 +107,7 @@ class ObsClient(
             synchronized(lock) {
                 if (gen == generation && !terminalLatch) {
                     terminalLatch = true
-                    _scenes.value = SceneState()
+                    clearScenesLocked()
                     val detail = clean(e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName)
                     _connection.value = ConnectionState.Failed("Can't connect to ${hostPortFor(url)}: $detail", false)
                 }
@@ -120,7 +123,7 @@ class ObsClient(
                     _connection.value == ConnectionState.Connecting
                 ) {
                     terminalLatch = true
-                    _scenes.value = SceneState()
+                    clearScenesLocked()
                     _connection.value = ConnectionState.Failed("Timed out connecting to ${hostPortFor(url)}", false)
                     toCancel = socket
                     socket = null
@@ -150,7 +153,7 @@ class ObsClient(
             socket = null
             toFail = pending.values.map { it.second }
             pending.clear()
-            _scenes.value = SceneState()
+            clearScenesLocked()
             _connection.value = ConnectionState.Disconnected
         }
         ws?.close(1000, "Client disconnecting")
@@ -290,7 +293,7 @@ class ObsClient(
             terminalLatch = true
             ws = socket
             socket = null
-            _scenes.value = SceneState()
+            clearScenesLocked()
             val reason = clean(e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName)
             _connection.value = ConnectionState.Failed("Couldn't load the scene list: $reason", false)
         }
@@ -306,15 +309,16 @@ class ObsClient(
                 eventVersion
             }
             val data = request("GetSceneList", null, timeoutMs)
-            if (!data.has("scenes")) throw ObsRequestException(-1, "Missing scenes in scene list response")
+            val scenesArr = data.optJSONArray("scenes") ?: throw ObsRequestException(-1, "Missing scenes in scene list response")
             val program = if (data.isNull("currentProgramSceneName")) null
                 else data.optString("currentProgramSceneName").ifEmpty { null }
-            val snapshot = SceneState(parseSceneNames(data.optJSONArray("scenes")), program)
+            val snapshot = SceneState(parseSceneNames(scenesArr), program)
             val done = synchronized(lock) {
                 when {
                     gen != generation || terminalLatch -> true
                     eventVersion == versionAtRequest -> {
                         _scenes.value = snapshot
+                        _initialLoadComplete.value = true
                         true
                     }
                     else -> false
@@ -324,6 +328,11 @@ class ObsClient(
             if (++attempts >= 20) throw ObsRequestException(-1, "Scene list kept changing")
             delay(150)
         }
+    }
+
+    private fun clearScenesLocked() {
+        _scenes.value = SceneState()
+        _initialLoadComplete.value = false
     }
 
     private fun clean(text: String): String = text.replace(Regex("\\s+"), " ").trim().take(200)
@@ -369,7 +378,7 @@ class ObsClient(
                     if (gen == generation && !terminalLatch) {
                         terminalLatch = true; identified = false
                         toCancel = socket; socket = null
-                        _scenes.value = SceneState()
+                        clearScenesLocked()
                         _connection.value = ConnectionState.Failed("Server sent a message that is too large", false)
                     }
                 }
@@ -436,7 +445,7 @@ class ObsClient(
                 terminalLatch = true
                 identified = false
                 socket = null
-                _scenes.value = SceneState()
+                clearScenesLocked()
                 val detail = t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
                 _connection.value = ConnectionState.Failed("Can't connect to ${hostPortFor(capturedUrl)}: $detail", false)
             }
@@ -447,11 +456,16 @@ class ObsClient(
             if (identifySent) return null
             identifySent = true
             val auth = d.optJSONObject("authentication")
+            if (auth == null && d.has("authentication") && !d.isNull("authentication")) {
+                terminalLatch = true; clearScenesLocked()
+                _connection.value = ConnectionState.Failed("Server sent invalid authentication data", false)
+                ws.close(1000, "Invalid authentication data"); return "Invalid authentication data"
+            }
             val identify = JSONObject().put("rpcVersion", 1).put("eventSubscriptions", 6)
             if (auth != null) {
                 if (capturedPassword.isEmpty()) {
                     terminalLatch = true
-                    _scenes.value = SceneState()
+                    clearScenesLocked()
                     _connection.value = ConnectionState.Failed("Password required", true)
                     ws.close(1000, "Password required")
                     return "Password required"
@@ -459,7 +473,7 @@ class ObsClient(
                 val salt = auth.opt("salt") as? String
                 val challenge = auth.opt("challenge") as? String
                 if (salt.isNullOrEmpty() || challenge.isNullOrEmpty()) {
-                    terminalLatch = true; _scenes.value = SceneState()
+                    terminalLatch = true; clearScenesLocked()
                     _connection.value = ConnectionState.Failed("Server sent invalid authentication data", false)
                     ws.close(1000, "Invalid authentication data"); return "Invalid authentication data"
                 }
@@ -470,7 +484,7 @@ class ObsClient(
             } catch (e: Exception) { false }
             if (!sent) {
                 terminalLatch = true
-                _scenes.value = SceneState()
+                clearScenesLocked()
                 _connection.value = ConnectionState.Failed("Can't connect to ${hostPortFor(capturedUrl)}: send failed", false)
                 ws.cancel()
                 return "Connection failed"
@@ -489,16 +503,16 @@ class ObsClient(
                     }
                 }
                 "SceneListChanged" -> {
-                    if (data?.has("scenes") == true) {
+                    val arr = data?.optJSONArray("scenes")
+                    if (arr != null) {
                         eventVersion++
-                        val names = parseSceneNames(data.optJSONArray("scenes"))
-                        _scenes.update { it.copy(scenes = names) }
+                        _scenes.update { it.copy(scenes = parseSceneNames(arr)) }
                     }
                 }
                 "CurrentSceneCollectionChanging" -> {
                     collectionChanging = true
                     eventVersion++
-                    _scenes.value = SceneState()
+                    clearScenesLocked()
                 }
                 "CurrentSceneCollectionChanged" -> {
                     collectionChanging = false
@@ -528,7 +542,7 @@ class ObsClient(
             terminalLatch = true
             identified = false
             socket = null
-            _scenes.value = SceneState()
+            clearScenesLocked()
             _connection.value = when (code) {
                 4009 -> ConnectionState.Failed("Wrong password", true)
                 4010 -> ConnectionState.Failed("This OBS version speaks an unsupported protocol version.", true)

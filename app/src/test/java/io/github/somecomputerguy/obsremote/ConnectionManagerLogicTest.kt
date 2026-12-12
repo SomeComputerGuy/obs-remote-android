@@ -1,6 +1,8 @@
 package io.github.somecomputerguy.obsremote
 import io.github.somecomputerguy.obsremote.data.ConnectionSettings
 import io.github.somecomputerguy.obsremote.obs.ConnectionState
+import io.github.somecomputerguy.obsremote.ui.cantConnectText
+import io.github.somecomputerguy.obsremote.ui.mayAutoEnsureOnStart
 import io.github.somecomputerguy.obsremote.ui.previewRequestWidth
 import io.github.somecomputerguy.obsremote.ui.screenshotSampleSize
 import org.junit.Assert.assertEquals
@@ -53,5 +55,28 @@ class ConnectionManagerLogicTest {
         assertEquals(480, previewRequestWidth(480, 640))
         assertEquals(960, previewRequestWidth(2_000, 640))
         assertEquals(1, previewRequestWidth(1, 640))
+    }
+    @Test fun savedCredentialsFailedCoversDraftEqualSaved() {
+        val saved = ConnectionSettings("ws://a:4455", "pw")
+        val other = ConnectionSettings("ws://b:4455", "pw")
+        val auth = ConnectionState.Failed("Wrong password", true)
+        assertTrue(savedCredentialsFailed(auth, null, saved))
+        assertTrue(savedCredentialsFailed(auth, saved, saved))
+        assertFalse(savedCredentialsFailed(auth, other, saved))
+        assertFalse(savedCredentialsFailed(auth, null, null))
+        assertFalse(savedCredentialsFailed(ConnectionState.Failed("x", false), null, saved))
+        assertFalse(savedCredentialsFailed(ConnectionState.Connected, null, saved))
+        assertFalse(savedCredentialsFailed(ConnectionState.Disconnected, saved, saved))
+    }
+    @Test fun cantConnectTextHasSinglePrefix() {
+        assertEquals("Can't connect to h:4455: refused", cantConnectText("Can't connect to h:4455: refused"))
+        assertEquals("Can't connect: Couldn't load the scene list: boom", cantConnectText("Couldn't load the scene list: boom"))
+        assertEquals("Can't connect: Not connected", cantConnectText("Not connected"))
+    }
+    @Test fun mayAutoEnsureOnStartOnlyFirstOrAfterStop() {
+        assertTrue(mayAutoEnsureOnStart(false, false))
+        assertTrue(mayAutoEnsureOnStart(true, true))
+        assertTrue(mayAutoEnsureOnStart(false, true))
+        assertFalse(mayAutoEnsureOnStart(true, false))
     }
 }

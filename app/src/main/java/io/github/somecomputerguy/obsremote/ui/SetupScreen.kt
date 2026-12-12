@@ -41,14 +41,14 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.somecomputerguy.obsremote.R
 import io.github.somecomputerguy.obsremote.data.ObsUrl
-import io.github.somecomputerguy.obsremote.obs.ConnectionState
+import io.github.somecomputerguy.obsremote.savedCredentialsFailed
 
 @Composable
 fun SetupScreen(viewModel: AppViewModel) {
     val saved by viewModel.savedSettings.collectAsStateWithLifecycle()
     val draft by viewModel.draft.collectAsStateWithLifecycle()
     val conn by viewModel.connection.collectAsStateWithLifecycle()
-    val savedAuthFailed = draft == null && (conn as? ConnectionState.Failed)?.authFailed == true
+    val savedAuthFailed = savedCredentialsFailed(conn, draft, saved)
     val canReturn = saved?.passwordUnreadable == false && !savedAuthFailed
     val authError by viewModel.authError.collectAsStateWithLifecycle()
     val formError by viewModel.formError.collectAsStateWithLifecycle()

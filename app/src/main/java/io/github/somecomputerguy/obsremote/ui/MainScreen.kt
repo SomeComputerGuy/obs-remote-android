@@ -60,7 +60,7 @@ fun MainScreen(viewModel: AppViewModel) {
             if (host.isNullOrEmpty()) stringResource(R.string.status_connected_generic)
             else stringResource(R.string.status_connected, host)
         is ConnectionState.Disconnected -> stringResource(R.string.status_disconnected)
-        is ConnectionState.Failed -> stringResource(R.string.status_failed, conn.message)
+        is ConnectionState.Failed -> conn.message
     }
     val bannerMessage = when (val conn = connection) {
         is ConnectionState.Failed -> if (conn.authFailed) null else conn.message
@@ -111,9 +111,9 @@ fun MainScreen(viewModel: AppViewModel) {
                 Surface(color = MaterialTheme.colorScheme.errorContainer) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            stringResource(R.string.cant_connect, bannerMessage), style = MaterialTheme.typography.bodyMedium,
+                            cantConnectText(bannerMessage), style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.weight(1f),
-                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            maxLines = 3, overflow = TextOverflow.Ellipsis,
                         )
                         TextButton(onClick = { viewModel.retry() }, Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.retry)) }
                         TextButton(onClick = { viewModel.openSettings() }, Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.settings)) }
@@ -222,6 +222,9 @@ private fun SceneGrid(scenes: List<String>, programScene: String?, enabled: Bool
         }
     }
 }
+
+internal fun cantConnectText(message: String): String =
+    if (message.startsWith("Can't connect")) message else "Can't connect: $message"
 
 private fun hostOf(url: String): String {
     val uri = runCatching { URI(url) }.getOrNull()
