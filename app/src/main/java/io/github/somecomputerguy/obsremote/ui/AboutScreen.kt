@@ -18,6 +18,8 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -66,7 +68,12 @@ fun AboutScreen(onBack: () -> Unit) {
     }) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 8.dp)) {
-                Image(painterResource(R.mipmap.ic_launcher), null, Modifier.size(48.dp))
+                // R.mipmap.ic_launcher is an <adaptive-icon> XML, which painterResource cannot load (crash);
+                // draw its raster layers instead, clipped like a launcher icon.
+                Box(Modifier.size(48.dp).clip(CircleShape)) {
+                    Image(painterResource(R.mipmap.ic_launcher_background), null, Modifier.matchParentSize())
+                    Image(painterResource(R.mipmap.ic_launcher_foreground), null, Modifier.matchParentSize())
+                }
                 Column(Modifier.padding(start = 16.dp)) {
                     Text(stringResource(R.string.app_name), style = MaterialTheme.typography.headlineSmall)
                     version?.takeIf { it.isNotEmpty() }?.let { Text(stringResource(R.string.about_version, it), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
