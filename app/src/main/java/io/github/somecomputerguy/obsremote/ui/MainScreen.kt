@@ -54,6 +54,8 @@ import kotlinx.coroutines.flow.StateFlow
 fun MainScreen(viewModel: AppViewModel) {
     val connection by viewModel.connection.collectAsStateWithLifecycle()
     val sceneState by viewModel.scenes.collectAsStateWithLifecycle()
+    val displaySceneState by viewModel.displayScenes.collectAsStateWithLifecycle()
+    val holdMode by viewModel.holdMode.collectAsStateWithLifecycle()
     val saved by viewModel.savedSettings.collectAsStateWithLifecycle()
     val draft by viewModel.draft.collectAsStateWithLifecycle()
     val shouldBeConnected by viewModel.shouldBeConnected.collectAsStateWithLifecycle()
@@ -159,7 +161,19 @@ fun MainScreen(viewModel: AppViewModel) {
                     PreviewPane(sceneState.programScene, viewModel.preview, viewModel::reportPreviewWidth, mod, previewCap, previewStale, previewPlaceholder)
                 }
                 val sceneGrid: @Composable (Modifier) -> Unit = { mod ->
-                    SceneGrid(sceneState.scenes, sceneState.programScene, connection is ConnectionState.Connected, viewModel::setProgramScene, gridState, mod, emptyText)
+                    if (holdMode) {
+                        SceneList(
+                            scenes = displaySceneState.scenes,
+                            programScene = displaySceneState.programScene,
+                            enabled = connection is ConnectionState.Connected,
+                            onSceneClick = viewModel::setProgramScene,
+                            onOrderChanged = viewModel::onSceneOrderChanged,
+                            modifier = mod,
+                            emptyText = emptyText,
+                        )
+                    } else {
+                        SceneGrid(displaySceneState.scenes, displaySceneState.programScene, connection is ConnectionState.Connected, viewModel::setProgramScene, gridState, mod, emptyText)
+                    }
                 }
                 if (maxWidth > maxHeight) {
                     Row(Modifier.fillMaxSize()) { previewPane(Modifier.weight(1f)); sceneGrid(Modifier.weight(1f)) }

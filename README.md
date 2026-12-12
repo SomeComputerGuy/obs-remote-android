@@ -18,6 +18,12 @@ password. On first launch the app asks for the server address (e.g.
 in Settings, or tap **Scan QR code** and scan the code from **Show Connect Info** in that dialog. While connected, a foreground service keeps the connection open
 in the background with a persistent notification.
 
+Scenes are shown as a list by default: press and hold a scene to switch to
+it, or drag the handle (≡) at the right of a row to reorder the list in the
+app only — the order is saved per server, and **Reset scene order** in
+Settings restores the OBS order. Turn off **Hold to switch & custom order**
+in Settings to get back to the tap-to-switch grid.
+
 ## Build
 
 ```sh

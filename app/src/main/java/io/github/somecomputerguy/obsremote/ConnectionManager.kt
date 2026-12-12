@@ -3,8 +3,10 @@ import android.content.Context
 import android.content.Intent
 import io.github.somecomputerguy.obsremote.data.ConnectionSettings
 import io.github.somecomputerguy.obsremote.data.SettingsStore
+import io.github.somecomputerguy.obsremote.data.mergeSceneOrder
 import io.github.somecomputerguy.obsremote.obs.ConnectionState
 import io.github.somecomputerguy.obsremote.obs.ObsClient
+import io.github.somecomputerguy.obsremote.obs.SceneState
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.*
@@ -72,6 +74,15 @@ class ConnectionManager private constructor(context: Context) {
     val scenesLoaded: StateFlow<Boolean> = _scenesLoaded.asStateFlow()
     private val _shouldBeConnected = MutableStateFlow(false)
     val shouldBeConnected: StateFlow<Boolean> = _shouldBeConnected.asStateFlow()
+    private val _storedOrder = MutableStateFlow<List<String>>(emptyList())
+    private val _hasCustomOrder = MutableStateFlow(false)
+    val hasCustomOrder: StateFlow<Boolean> = _hasCustomOrder.asStateFlow()
+    private val _holdMode = MutableStateFlow(true)
+    val holdMode: StateFlow<Boolean> = _holdMode.asStateFlow()
+    val displayScenes: StateFlow<SceneState> =
+        combine(client.scenes, _storedOrder, _holdMode) { s, ord, hm ->
+            if (hm) s.copy(scenes = mergeSceneOrder(ord, s.scenes)) else s
+        }.stateIn(scope, SharingStarted.Eagerly, client.scenes.value)
     private val _events = kotlinx.coroutines.channels.Channel<String>(64, BufferOverflow.DROP_OLDEST)
     val events: Flow<String> = _events.receiveAsFlow()
     private val connectLock = Any()
@@ -87,7 +98,28 @@ class ConnectionManager private constructor(context: Context) {
     init {
         scope.launch(storeDispatcher) {
             val loaded = try { store.load() } catch (e: Exception) { emitEvent("Couldn't read the saved connection settings. Enter the server again."); null }
-            synchronized(connectLock) { if (!forgottenBeforeLoad && _saved.value == null) _saved.value = loaded; _settingsLoaded.value = true }
+            val hold = try { store.loadHoldMode() } catch (e: Exception) { true }
+            synchronized(connectLock) { if (!forgottenBeforeLoad && _saved.value == null) _saved.value = loaded; _settingsLoaded.value = true; _holdMode.value = hold }
+        }
+        // Reload the per-server scene order whenever the target (draft ?: saved) changes.
+        // The collect is sequential and the read runs on storeDispatcher; before publishing we
+        // re-check under connectLock that the captured url is still the current target's, so a
+        // slow/stale load for an old target cannot overwrite a newer target's order.
+        scope.launch {
+            combine(_saved, _draft) { saved, draft -> (draft ?: saved)?.url }.collect { url ->
+                if (url == null) {
+                    synchronized(connectLock) {
+                        if ((_draft.value ?: _saved.value) == null) { _storedOrder.value = emptyList(); _hasCustomOrder.value = false }
+                    }
+                    return@collect
+                }
+                val (order, has) = withContext(storeDispatcher) {
+                    try { store.sceneOrder(url) to store.hasSceneOrder(url) } catch (e: Exception) { emptyList<String>() to false }
+                }
+                synchronized(connectLock) {
+                    if ((_draft.value ?: _saved.value)?.url == url) { _storedOrder.value = order; _hasCustomOrder.value = has }
+                }
+            }
         }
         scope.launch {
             client.connection.collect { conn ->
@@ -282,6 +314,17 @@ class ConnectionManager private constructor(context: Context) {
             emitEvent(R.string.settings_clear_failed)
         }
         return scope.launch { }
+    }
+    fun setHoldMode(enabled: Boolean) { _holdMode.value = enabled; storeIo { store.saveHoldMode(enabled) } }
+    fun onSceneOrderChanged(ordered: List<String>) {
+        val url = synchronized(connectLock) { currentTarget()?.url } ?: return
+        _storedOrder.value = ordered; _hasCustomOrder.value = ordered.isNotEmpty()
+        storeIo { store.saveSceneOrder(url, ordered) }
+    }
+    fun resetSceneOrder() {
+        val url = currentTarget()?.url ?: return
+        _storedOrder.value = emptyList(); _hasCustomOrder.value = false
+        storeIo { store.clearSceneOrder(url) }
     }
     suspend fun setProgramScene(name: String) = client.setProgramScene(name)
     suspend fun screenshot(sourceName: String, width: Int): ByteArray? = client.screenshot(sourceName, width)
