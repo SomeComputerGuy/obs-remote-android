@@ -1115,4 +1115,27 @@ class ObsClientTest {
         assertEquals("Cam", awaitScenes(client) { it.programScene == "Cam" }.programScene)
         client.setProgramScene("Cam (3)"); assertEquals("Cam", fake.lastSetScene)
     }
+
+    @Test fun deletedAndRecreatedScenesDoNotLeaveStaleProgramDisplay() = runBlocking {
+        val rlo = "Cam‮"
+        val fake = FakeObs(scenes = listOf("Cam (2)" to 0), programScene = "Cam (2)")
+        val client = newClient(); client.connect(startServer(fake), "testpassword"); awaitConnected(client)
+        assertEquals(listOf("Cam (2)"), awaitScenes(client) { it.scenes == listOf("Cam (2)") }.scenes) // (a)
+        fake.scenes = listOf("Cam" to 1, rlo to 0); fake.programScene = rlo // (b) plain Cam top, CamRLO below
+        fake.sendEvent("SceneRemoved", JSONObject().put("sceneName", "Cam (2)"))
+        val b = awaitScenes(client) { it.scenes == listOf("Cam", "Cam (2)") }
+        assertEquals("Cam (2)", b.programScene)
+        fake.scenes = listOf(rlo to 0); fake.programScene = rlo // (c) plain Cam deleted, CamRLO alone is "Cam"
+        fake.sendEvent("SceneRemoved", JSONObject().put("sceneName", "Cam"))
+        val c = awaitScenes(client) { it.scenes == listOf("Cam") && it.programScene == "Cam" }
+        assertEquals("Cam", c.programScene)
+        fake.sendEvent("SceneListChanged", JSONObject().put("scenes", sceneArray(listOf("Other" to 1, rlo to 0)))) // (d) add a scene
+        awaitScenes(client) { it.scenes == listOf("Other", "Cam") }
+        fake.sendEvent("CurrentProgramSceneChanged", JSONObject().put("sceneName", "Other"))
+        awaitScenes(client) { it.programScene == "Other" }
+        fake.sendEvent("CurrentProgramSceneChanged", JSONObject().put("sceneName", rlo)) // switch back to CamRLO
+        val d = awaitScenes(client) { it.programScene == "Cam" }
+        assertTrue(d.programScene in d.scenes)
+        client.setProgramScene("Cam"); assertEquals(rlo, fake.lastSetScene)
+    }
 }
