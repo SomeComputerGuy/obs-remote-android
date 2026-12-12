@@ -43,6 +43,7 @@ fun QrScanScreen(onResult: (ConnectionSettings) -> Unit, onClose: () -> Unit, on
     val notObsShown = remember { AtomicBoolean(false) }
     val stopped = remember { AtomicBoolean(false) }
     val geometryFailures = remember { AtomicInteger(0) }
+    val scanSession = remember { AtomicInteger(0) }
     var notObs by remember { mutableStateOf(false) }
     val previewView = remember(context) { PreviewView(context).apply { scaleType = PreviewView.ScaleType.FILL_CENTER } }
     val preview = remember(previewView) { Preview.Builder().build().also { it.setSurfaceProvider(previewView.surfaceProvider) } }
@@ -63,8 +64,11 @@ fun QrScanScreen(onResult: (ConnectionSettings) -> Unit, onClose: () -> Unit, on
                             if (!closed.get() && !stopped.get()) { provider.value?.unbindAll(); onResult(parsed) } else if (!closed.get()) handled.set(false)
                         }
                     } catch (e: FrameGeometryException) {
-                        if (!closed.get() && geometryFailures.incrementAndGet() >= 30 && handled.compareAndSet(false, true)) main.execute {
-                            if (!closed.get() && !stopped.get()) { closed.set(true); provider.value?.unbindAll(); onError(false) } else if (!closed.get()) handled.set(false)
+                        if (!closed.get() && geometryFailures.incrementAndGet() >= 30) {
+                            val s = scanSession.get()
+                            main.execute {
+                                if (!closed.get() && !stopped.get() && scanSession.get() == s && handled.compareAndSet(false, true)) { closed.set(true); provider.value?.unbindAll(); onError(false) }
+                            }
                         }
                     } finally { image.close() }
                 }
@@ -78,17 +82,19 @@ fun QrScanScreen(onResult: (ConnectionSettings) -> Unit, onClose: () -> Unit, on
         catch (e: Exception) { if (handled.compareAndSet(false, true)) { closed.set(true); onError(false) } }
     }
     DisposableEffect(executor) { onDispose { closed.set(true); provider.value?.unbindAll(); executor.shutdown() } }
-    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { stopped.set(true); provider.value?.unbindAll() }
-    LifecycleEventEffect(Lifecycle.Event.ON_START) { stopped.set(false); if (!closed.get() && !handled.get() && !executor.isShutdown && provider.value != null) bindCamera() }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { stopped.set(true); geometryFailures.set(0); provider.value?.unbindAll() }
+    LifecycleEventEffect(Lifecycle.Event.ON_START) { stopped.set(false); geometryFailures.set(0); scanSession.incrementAndGet(); if (!closed.get() && !handled.get() && !executor.isShutdown && provider.value != null) bindCamera() }
     LaunchedEffect(Unit) {
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) { onError(true); return@LaunchedEffect }
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) { if (!closed.get() && handled.compareAndSet(false, true)) { closed.set(true); onError(true) }; return@LaunchedEffect }
         val p = try {
-            val future = ProcessCameraProvider.getInstance(context)
-            suspendCancellableCoroutine<ProcessCameraProvider> { cont ->
-                future.addListener({ try { cont.resume(future.get()) } catch (e: Exception) { if (cont.isActive) cont.resumeWithException(e) } }, main) }
+            withTimeoutOrNull(5_000) {
+                val future = ProcessCameraProvider.getInstance(context)
+                suspendCancellableCoroutine<ProcessCameraProvider> { cont ->
+                    future.addListener({ if (cont.isActive) try { cont.resume(future.get()) } catch (e: Exception) { if (cont.isActive) cont.resumeWithException(e) } }, main) }
+            }
         } catch (e: kotlinx.coroutines.CancellationException) { if (isActive) null else throw e
         } catch (e: Exception) { null }
-        if (p == null) { onError(false); return@LaunchedEffect }
+        if (p == null) { if (!closed.get() && handled.compareAndSet(false, true)) { closed.set(true); onError(false) }; return@LaunchedEffect }
         provider.value = p
         if (owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) bindCamera()
     }
