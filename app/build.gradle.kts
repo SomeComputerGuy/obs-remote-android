@@ -9,7 +9,14 @@ val obsrVersion = (project.findProperty("obsr.version") as String?)?.trim()
 require(obsrVersion.matches(Regex("""\d+\.\d+\.\d+"""))) {
     "obsr.version must be X.Y.Z (got '$obsrVersion')"
 }
-val (vMajor, vMinor, vPatch) = obsrVersion.split(".").map { it.toInt() }
+val versionParts = obsrVersion.split(".").map { it.toIntOrNull() }
+require(versionParts.all { it != null }) {
+    "obsr.version components out of range (got '$obsrVersion')"
+}
+val (vMajor, vMinor, vPatch) = versionParts.map { it!! }
+require(vMinor in 0..99 && vPatch in 0..99 && vMajor in 0..209999) {
+    "obsr.version minor/patch must be 0..99 and versionCode < 2100000000 (got '$obsrVersion')"
+}
 val obsrVersionCode = vMajor * 10000 + vMinor * 100 + vPatch
 
 android {
