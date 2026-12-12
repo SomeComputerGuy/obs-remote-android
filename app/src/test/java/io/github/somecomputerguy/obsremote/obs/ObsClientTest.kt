@@ -550,6 +550,45 @@ class ObsClientTest {
     }
 
     @Test
+    fun staleCollectionChangingFromReplacedSocketDoesNotPauseNewConnection() = runBlocking {
+        val listeners = mutableListOf<WebSocketListener>()
+        val sockets = mutableListOf<WebSocket>()
+        val http = object : OkHttpClient() {
+            override fun newWebSocket(request: Request, listener: WebSocketListener): WebSocket {
+                listeners += listener
+                return super.newWebSocket(request, listener).also { sockets += it }
+            }
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        scopes += scope
+        val client = ObsClient(scope, http).also { clients += it }
+        client.connect(startServer(FakeObs()), "testpassword")
+        awaitConnected(client)
+        awaitScenes(client) { it.scenes.isNotEmpty() }
+        val fake2 = FakeObs(scenes = listOf("Only" to 0), programScene = "Only")
+        client.connect(startServer(fake2), "testpassword")
+        assertEquals("Only", awaitScenes(client) { it.scenes == listOf("Only") }.programScene)
+        // The replaced socket's reader resuming with a queued Changing frame must not poison the new generation.
+        val stale = JSONObject().put("op", 5).put("d", JSONObject()
+            .put("eventType", "CurrentSceneCollectionChanging").put("eventIntent", 4)
+            .put("eventData", JSONObject().put("sceneCollectionName", "New"))).toString()
+        listeners[0].onMessage(sockets[0], stale)
+        assertEquals("Only", client.scenes.value.programScene)
+        client.setProgramScene("Only")
+        assertEquals("Only", fake2.lastSetScene)
+        assertArrayEquals(fake2.screenshotBytes, client.screenshot("Only", 640))
+        assertTrue(client.connection.value is ConnectionState.Connected)
+    }
+
+    @Test fun collectionChangingFailureIdentifiedByCause() {
+        assertTrue(isCollectionChangingFailure(ObsRequestException(-1, "Scene collection changing")))
+        assertTrue(!isCollectionChangingFailure(ObsRequestException(600, "Scene collection changing")))
+        assertTrue(!isCollectionChangingFailure(ObsRequestException(-1, "Timed out")) &&
+            !isCollectionChangingFailure(IllegalStateException("Scene collection changing")) &&
+            !isCollectionChangingFailure(null))
+    }
+
+    @Test
     fun disconnectFailsPendingAndLandsInDisconnected() = runBlocking {
         val fake = FakeObs(holdSetResponse = true)
         val client = newClient()

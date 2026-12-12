@@ -26,6 +26,9 @@ internal fun seedPassword(conn: ConnectionState, password: String): String =
 internal fun shouldApplyFailureToSetup(screen: UiScreen, setupEdited: Boolean): Boolean =
     screen != UiScreen.Setup || !setupEdited
 
+internal fun disconnectedAppliesToSetup(screen: UiScreen, setupEdited: Boolean, shouldBeConnected: Boolean, hasTarget: Boolean): Boolean =
+    shouldBeConnected && hasTarget && shouldApplyFailureToSetup(screen, setupEdited)
+
 internal fun previewRequestWidth(px: Int, fallback: Int): Int = if (px <= 0) fallback else px.coerceAtMost(960)
 
 internal fun mayAutoEnsureOnStart(enteredForegroundOnce: Boolean, wasStopped: Boolean): Boolean =
@@ -150,6 +153,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     is ConnectionState.Disconnected -> {
                         _preview.value = null
                         previewJob?.cancel()
+                        if (disconnectedAppliesToSetup(_screen.value, setupEdited, manager.shouldBeConnected.value, (manager.draft.value ?: manager.savedSettings.value) != null))
+                            _formError.value = string(R.string.not_connected)
                     }
                     is ConnectionState.Connecting -> { _preview.value = null; previewJob?.cancel() }
                 }
@@ -160,7 +165,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 if (it.programScene != lastProgramScene) {
                     lastProgramScene = it.programScene
                 }
-                if (it.programScene != null) startPreviewLoop()
+                if (it.programScene == null) {
+                    _preview.value = null; _previewStale.value = false
+                    previewJob?.cancel()
+                } else startPreviewLoop()
             }
         }
         viewModelScope.launch {

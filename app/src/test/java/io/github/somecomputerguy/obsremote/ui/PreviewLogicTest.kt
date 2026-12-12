@@ -81,6 +81,15 @@ class PreviewLogicTest {
         assertTrue(shouldApplyFailureToSetup(UiScreen.Main, false))
     }
 
+    @Test fun disconnectedReachesFormOnlyForUnexpectedLossWithTarget() {
+        assertTrue(disconnectedAppliesToSetup(UiScreen.Setup, false, true, true))
+        assertTrue(disconnectedAppliesToSetup(UiScreen.Main, true, true, true))
+        assertTrue(!disconnectedAppliesToSetup(UiScreen.Setup, true, true, true) &&
+            !disconnectedAppliesToSetup(UiScreen.Setup, false, false, true) &&
+            !disconnectedAppliesToSetup(UiScreen.Setup, false, true, false) &&
+            !disconnectedAppliesToSetup(UiScreen.Setup, false, false, false))
+    }
+
     @Test fun intentStillCurrentRejectsSupersededWork() {
         assertTrue(intentStillCurrent(3, 3))
         assertTrue(!intentStillCurrent(3, 4))

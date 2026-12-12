@@ -104,7 +104,8 @@ class SettingsStore internal constructor(private val prefs: SettingsPrefs, priva
             false
         }
         if (committed) {
-            val a = deleteKey(ALIAS); val b = deleteKey(ALIAS_ALT); return a && b
+            // Preferences are gone; a leftover key decrypts nothing and the next save reuses it.
+            deleteKey(ALIAS); deleteKey(ALIAS_ALT); return true
         }
         val restored = before?.let { restoreWithRetry { restoreAll(it) } } ?: false
         return committed && restored

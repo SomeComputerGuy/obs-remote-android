@@ -338,7 +338,7 @@ class ConnectionManager private constructor(context: Context) {
             _shouldBeConnected.value = true; retryAttempt = 0; retryJob?.cancel(); retryJob = null; promoteSaveFailedNotified = false
             connectGeneration
         }
-        if (!startServiceOrRetry(gen)) return
+        if (!startServiceOrRetry(gen)) { disconnectClient(gen); return }
         connectClient(settings, gen)
     }
     private fun scheduleRetry() {

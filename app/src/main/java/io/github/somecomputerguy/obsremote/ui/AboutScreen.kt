@@ -21,6 +21,8 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.github.somecomputerguy.obsremote.R
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 internal data class OssDependency(val name: String, val version: String, val url: String)
 internal const val ABOUT_SOURCE_URL = "https://github.com/SomeComputerGuy/obs-remote-android"
@@ -46,7 +48,8 @@ internal val OSS_DEPENDENCIES = listOf(
 fun AboutScreen(onBack: () -> Unit) {
     BackHandler { onBack() }
     val context = LocalContext.current
-    val version = remember { appVersion(context) }
+    var version by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) { if (version == null) version = withContext(Dispatchers.IO) { appVersion(context) } }
     var license by rememberSaveable { mutableStateOf<String?>(null) }
     fun open(url: String) {
         try { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } catch (e: ActivityNotFoundException) { }
@@ -62,7 +65,7 @@ fun AboutScreen(onBack: () -> Unit) {
                 Image(painterResource(R.mipmap.ic_launcher), null, Modifier.size(48.dp))
                 Column(Modifier.padding(start = 16.dp)) {
                     Text(stringResource(R.string.app_name), style = MaterialTheme.typography.headlineSmall)
-                    if (version.isNotEmpty()) Text(stringResource(R.string.about_version, version), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    version?.takeIf { it.isNotEmpty() }?.let { Text(stringResource(R.string.about_version, it), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 }
             }
             Text(stringResource(R.string.about_description), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 8.dp))
@@ -92,9 +95,16 @@ fun AboutScreen(onBack: () -> Unit) {
 @Composable
 private fun LicenseDialog(title: String, @RawRes resId: Int, onDismiss: () -> Unit) {
     val context = LocalContext.current
-    val text = remember(resId) { context.resources.openRawResource(resId).bufferedReader().use { it.readText() } }
+    val text by produceState<String?>(null, resId) {
+        value = withContext(Dispatchers.IO) { context.resources.openRawResource(resId).bufferedReader().use { it.readText() } }
+    }
     AlertDialog(
-        onDismissRequest = onDismiss, title = { Text(title) }, text = { Text(text, Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) },
+        onDismissRequest = onDismiss, title = { Text(title) },
+        text = {
+            val loaded = text
+            if (loaded == null) Box(Modifier.heightIn(max = 420.dp).fillMaxWidth().padding(vertical = 24.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(Modifier.size(24.dp)) }
+            else Text(loaded, Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()))
+        },
         confirmButton = { TextButton(onClick = onDismiss, Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.about_close)) } },
     )
 }

@@ -212,7 +212,7 @@ private fun PreviewPane(
                     .onSizeChanged { onWidthPx(it.width) },
                 contentAlignment = Alignment.Center,
             ) {
-                if (frame != null) {
+                if (frame != null && label != null) {
                     Image(frame, stringResource(R.string.preview_description), Modifier.fillMaxSize().alpha(if (stale) 0.35f else 1f), contentScale = ContentScale.Fit)
                     if (stale) Text(
                         stringResource(R.string.preview_paused), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
