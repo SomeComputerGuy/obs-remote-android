@@ -149,6 +149,38 @@ class ConnectionManagerLogicTest {
         assertFalse(authFailureAppliesAtPendingClear(ConnectionState.Failed("x", false), 3, 3))
         assertFalse(authFailureAppliesAtPendingClear(ConnectionState.Disconnected, 3, 3))
     }
+    @Test fun promotionStillCurrentNeedsGenerationSocketAndClaim() {
+        val settings = ConnectionSettings("ws://a:4455", "pw")
+        val previous = ConnectionSettings("ws://old:4455", "pw")
+        fun valid(draftGen: Int = 3, gen: Int = 3, draftSocketGen: Int = 3, conn: ConnectionState = ConnectionState.Connected, loaded: Boolean = true, socketId: Int = 7, expectedSocketId: Int = 7, draft: ConnectionSettings? = settings, saved: ConnectionSettings? = previous, prev: ConnectionSettings? = previous) =
+            promotionStillCurrent(draftGen, gen, draftSocketGen, conn, loaded, socketId, expectedSocketId, draft, saved, settings, prev)
+        assertTrue(valid())
+        assertTrue(valid(prev = null, saved = null))
+        assertFalse(valid(draftGen = 2))
+        assertFalse(valid(gen = 4))
+        assertFalse(valid(draftSocketGen = 2))
+        assertFalse(valid(conn = ConnectionState.Connecting))
+        assertFalse(valid(loaded = false))
+        assertFalse(valid(socketId = 6))
+        assertFalse(valid(expectedSocketId = -1))
+        assertFalse(valid(draft = null))
+        assertFalse(valid(draft = previous))
+        assertFalse(valid(saved = settings))
+    }
+    @Test fun sceneOrderWriteValidRejectsForgottenThenReaddedUrl() {
+        val url = "ws://a:4455"
+        assertTrue(sceneOrderWriteValid(1, 1, 5, 5, url, url))
+        assertFalse(sceneOrderWriteValid(1, 2, 5, 5, url, url))
+        assertFalse(sceneOrderWriteValid(1, 1, 5, 6, url, url))
+        assertFalse(sceneOrderWriteValid(1, 1, 5, 5, url, "ws://b:4455"))
+        assertFalse(sceneOrderWriteValid(1, 1, 5, 5, url, null))
+    }
+    @Test fun deferredAuthFailureAppliesAtEnsureConnectedPendingClear() {
+        val auth = ConnectionState.Failed("Wrong password", true)
+        assertTrue(authFailureAppliesAtPendingClear(auth, 3, 3))
+        assertFalse(authFailureAppliesAtPendingClear(auth, -1, 3))
+        assertFalse(authFailureAppliesAtPendingClear(auth, 2, 3))
+    }
     @Test fun serviceStartFailureRetriesOnlyWhenCurrentAndForeground() {
         assertTrue(serviceStartFailureShouldRetry(true, false))
         assertFalse(serviceStartFailureShouldRetry(true, true))
