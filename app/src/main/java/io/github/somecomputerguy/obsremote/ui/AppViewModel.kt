@@ -39,21 +39,34 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var previewWidthPx = 640
     private var previewJob: Job? = null
     private var retryJob: Job? = null
+    private var pendingSettings: ConnectionSettings? = null
+    private var storeJob: Job? = null
 
     init {
         viewModelScope.launch {
             client.connection.collect { conn ->
                 when {
-                    conn is ConnectionState.Connected -> { retryJob?.cancel(); startPreviewLoop() }
+                    conn is ConnectionState.Connected -> {
+                        retryJob?.cancel()
+                        pendingSettings?.let { settings ->
+                            pendingSettings = null; _saved.value = settings
+                            storeIo { store.save(settings) }
+                        }
+                        startPreviewLoop()
+                    }
                     conn is ConnectionState.Failed && conn.authFailed -> {
+                        _preview.value = null; pendingSettings = null; _shouldBeConnected.value = false
                         _authError.value = conn.message; _screen.value = UiScreen.Setup
                         previewJob?.cancel(); retryJob?.cancel()
                     }
-                    conn is ConnectionState.Failed -> { previewJob?.cancel(); startRetryLoop() }
+                    conn is ConnectionState.Failed -> {
+                        _preview.value = null; previewJob?.cancel(); startRetryLoop()
+                    }
                     conn is ConnectionState.Disconnected -> {
-                        previewJob?.cancel()
+                        _preview.value = null; previewJob?.cancel()
                         if (_shouldBeConnected.value) startRetryLoop()
                     }
+                    else -> _preview.value = null
                 }
             }
         }
@@ -63,41 +76,53 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun onStart() {
         if (foreground.value) { startPreviewLoop(); startRetryLoop(); return }
         foreground.value = true
-        val saved = store.load(); _saved.value = saved
-        if (saved == null) { _screen.value = UiScreen.Setup; _shouldBeConnected.value = false; return }
-        if (_screen.value == UiScreen.Main) { _shouldBeConnected.value = true; connectIfNeeded(saved) }
+        val target = pendingSettings ?: _saved.value
+        if (target == null) { _screen.value = UiScreen.Setup; _shouldBeConnected.value = false; return }
+        if (_screen.value == UiScreen.Main) { _shouldBeConnected.value = true; connectIfNeeded(target) }
         startPreviewLoop(); startRetryLoop()
     }
 
     fun onStop() {
-        foreground.value = false; _shouldBeConnected.value = false
+        foreground.value = false; _shouldBeConnected.value = false; _preview.value = null
         previewJob?.cancel(); previewJob = null
         retryJob?.cancel(); retryJob = null
         client.disconnect()
     }
 
     fun connectFromSetup(url: String, password: String) {
-        val settings = ConnectionSettings(url, password)
-        store.save(settings); _saved.value = settings; _authError.value = null
+        pendingSettings = ConnectionSettings(url, password)
+        _authError.value = null; _preview.value = null
         _shouldBeConnected.value = true; _screen.value = UiScreen.Main
         client.connect(url, password)
+        startPreviewLoop()
     }
 
     fun openSettings() { _screen.value = UiScreen.Setup }
 
     fun cancelSetup() {
-        _authError.value = null; _screen.value = UiScreen.Main
-        val saved = _saved.value ?: store.load(); _saved.value = saved
-        if (saved != null) { _shouldBeConnected.value = true; connectIfNeeded(saved) }
+        _authError.value = null
+        val target = pendingSettings ?: _saved.value
+        if (target == null) { _screen.value = UiScreen.Setup; return }
+        _screen.value = UiScreen.Main; _shouldBeConnected.value = true
+        val conn = client.connection.value
+        if (conn !is ConnectionState.Connected && conn !is ConnectionState.Connecting) {
+            client.connect(target.url, target.password)
+        }
+        startPreviewLoop()
     }
 
     fun forget() {
-        store.clear(); _saved.value = null; _authError.value = null; _shouldBeConnected.value = false
+        pendingSettings = null; _saved.value = null; _authError.value = null; _shouldBeConnected.value = false
+        _preview.value = null
         previewJob?.cancel(); retryJob?.cancel()
+        storeIo { store.clear() }
         client.disconnect(); _screen.value = UiScreen.Setup
     }
 
-    fun retry() { val s = _saved.value ?: return; _shouldBeConnected.value = true; client.connect(s.url, s.password) }
+    fun retry() {
+        val s = pendingSettings ?: _saved.value ?: return
+        _shouldBeConnected.value = true; client.connect(s.url, s.password)
+    }
 
     fun clearAuthError() { _authError.value = null }
 
@@ -128,7 +153,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun previewActive(): Boolean =
-        foreground.value && client.connection.value is ConnectionState.Connected && client.scenes.value.programScene != null
+        foreground.value && _screen.value == UiScreen.Main &&
+            client.connection.value is ConnectionState.Connected && client.scenes.value.programScene != null
+
+    private fun storeIo(block: () -> Unit) {
+        val prev = storeJob
+        storeJob = viewModelScope.launch(Dispatchers.IO) { prev?.join(); block() }
+    }
 
     private fun retryActive(): Boolean {
         if (!foreground.value || !_shouldBeConnected.value || _screen.value != UiScreen.Main) return false
@@ -151,7 +182,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             try { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
                             } catch (e: Exception) { null }
                         }
-                        if (bitmap != null) _preview.value = bitmap
+                        if (bitmap != null && previewActive()) _preview.value = bitmap
                     }
                     delay(100)
                 }
@@ -167,8 +198,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 while (isActive && retryActive()) {
                     delay(5_000)
                     if (isActive && retryActive()) {
-                        val saved = _saved.value ?: store.load(); _saved.value = saved
-                        if (saved != null) client.connect(saved.url, saved.password)
+                        val target = pendingSettings ?: _saved.value
+                        if (target != null) client.connect(target.url, target.password)
                     }
                 }
             } finally { if (retryJob == currentCoroutineContext()[Job]) retryJob = null }
