@@ -19,9 +19,12 @@ class ConnectionService : Service() {
         startForegroundWith(buildNotification(text), text)
         scope.launch { manager.connection.collect { refresh() } }
         scope.launch { manager.scenes.collect { refresh() } }
+        scope.launch { manager.draft.collect { refresh() } }
+        scope.launch { manager.savedSettings.collect { refresh() } }
     }
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_DISCONNECT) { manager.disconnectByUser(); stopSelf() }
+        else { val text = currentText(); startForegroundWith(buildNotification(text), text) }
         return START_NOT_STICKY
     }
     override fun onDestroy() {
@@ -33,9 +36,11 @@ class ConnectionService : Service() {
     private fun currentText(): String = notificationLine(manager.currentHost(), manager.scenes.value.programScene, manager.connection.value)
     private fun refresh() {
         val text = currentText()
-        if (text == lastText) return
-        lastText = text
-        getSystemService(NotificationManager::class.java)?.notify(NOTIFICATION_ID, buildNotification(text))
+        val nm = getSystemService(NotificationManager::class.java)
+        val shown = nm?.activeNotifications?.any { it.id == NOTIFICATION_ID } == true
+        if (text == lastText && shown) return
+        if (shown) { lastText = text; nm.notify(NOTIFICATION_ID, buildNotification(text)) }
+        else startForegroundWith(buildNotification(text), text)
     }
     private fun startForegroundWith(notification: Notification, text: String) {
         lastText = text
