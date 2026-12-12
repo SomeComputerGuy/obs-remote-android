@@ -61,6 +61,13 @@ class QrLuminanceTest {
         assertTrue(!shouldReportGeometryFailure(GEOMETRY_FAILURE_LIMIT, closed = false, stopped = false, sessionCurrent = false, generationCurrent = true))
         assertTrue(!shouldReportGeometryFailure(GEOMETRY_FAILURE_LIMIT, closed = false, stopped = false, sessionCurrent = true, generationCurrent = false))
     }
+    @Test fun decodeFailureEscalationRequiresLimitAndOpenScreen() {
+        assertTrue(!shouldEscalateDecodeFailure(0, closed = false))
+        assertTrue(!shouldEscalateDecodeFailure(GEOMETRY_FAILURE_LIMIT - 1, closed = false))
+        assertTrue(shouldEscalateDecodeFailure(GEOMETRY_FAILURE_LIMIT, closed = false))
+        assertTrue(shouldEscalateDecodeFailure(GEOMETRY_FAILURE_LIMIT + 1, closed = false))
+        assertTrue(!shouldEscalateDecodeFailure(GEOMETRY_FAILURE_LIMIT, closed = true))
+    }
     @Test fun decodeRuntimeAndOomPropagateInsteadOfGeometryFailure() {
         val bmp = BinaryBitmap(HybridBinarizer(qrLuminanceSource(upright, size, 0, 0, size, size, 0)))
         val runtime = IllegalStateException("boom")
