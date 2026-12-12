@@ -331,10 +331,10 @@ class ObsClient(
     private fun parseSceneNames(arr: JSONArray?): List<String> {
         if (arr == null) return emptyList()
         val pairs = mutableListOf<Pair<String, Int>>()
-        for (i in 0 until minOf(arr.length(), 256)) {
+        for (i in 0 until minOf(arr.length(), 10_000)) {
             val o = arr.optJSONObject(i) ?: continue
             val name = o.optString("sceneName")
-            if (name.isNotEmpty() && !name.contains("(hidden)")) pairs += name.take(256) to o.optInt("sceneIndex", 0)
+            if (name.isNotEmpty() && !name.contains("(hidden)")) pairs += name to o.optInt("sceneIndex", 0)
         }
         return pairs.sortedByDescending { it.second }.map { it.first }.distinct()
     }
