@@ -112,12 +112,12 @@ private fun decodeQr(image: ImageProxy, reader: QRCodeReader, hints: Map<DecodeH
         val buffer = plane.buffer.duplicate().also { it.rewind() }
         val data = ByteArray(buffer.remaining()).also { buffer.get(it) }
         val source = qrLuminanceSource(data, plane.rowStride, crop.left, crop.top, crop.width(), crop.height(), image.imageInfo.rotationDegrees)
-        reader.decode(BinaryBitmap(HybridBinarizer(source)), hints).text
+        decodeQrBitmap(BinaryBitmap(HybridBinarizer(source)), reader, hints)
     } catch (e: FrameGeometryException) { throw e
-    } catch (e: NotFoundException) { null
     } catch (e: Exception) { throw FrameGeometryException()
     } catch (e: OutOfMemoryError) { throw FrameGeometryException() }
 }
+internal fun decodeQrBitmap(bitmap: BinaryBitmap, reader: Reader, hints: Map<DecodeHintType, Any>): String? = try { reader.decode(bitmap, hints).text } catch (e: ReaderException) { null }
 internal fun qrLuminanceSource(data: ByteArray, rowStride: Int, left: Int, top: Int, width: Int, height: Int, rotationDegrees: Int): PlanarYUVLuminanceSource {
     val right = left.toLong() + width.toLong()
     val bottom = top.toLong() + height.toLong()
