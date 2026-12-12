@@ -1,7 +1,6 @@
 package io.github.somecomputerguy.obsremote.data
 
-import java.net.URI
-import java.net.URISyntaxException
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.util.Locale
 
 object ObsUrl {
@@ -11,36 +10,35 @@ object ObsUrl {
         val trimmed = input.trim()
         if (trimmed.isEmpty()) return null
         val withScheme = if ("://" in trimmed) trimmed else "ws://$trimmed"
-        val uri = try {
-            URI(withScheme)
-        } catch (e: URISyntaxException) {
-            return null
-        }
-        val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return null
+        val scheme = withScheme.substringBefore("://").lowercase(Locale.ROOT)
         if (scheme != "ws" && scheme != "wss") return null
-        if (uri.rawUserInfo != null) return null
-        uri.host?.takeIf { it.isNotEmpty() } ?: return null
-        val port = uri.port
-        if (port != -1 && port !in 1..65535) return null
+        val afterScheme = withScheme.substringAfter("://")
+        val mapped = (if (scheme == "ws") "http://" else "https://") + afterScheme
+        val url = mapped.toHttpUrlOrNull() ?: return null
+        if (url.username.isNotEmpty() || url.password.isNotEmpty()) return null
+        if (url.host.isEmpty()) return null
 
-        val authority = uri.rawAuthority ?: return null
-        val hostPart = if (authority.startsWith("[")) {
-            authority.substringBefore(']') + "]"
+        val authority = afterScheme.takeWhile { it != '/' && it != '?' && it != '#' }
+        val hasExplicitPort = if (authority.startsWith("[")) {
+            authority.substringAfter(']', "").startsWith(":")
         } else {
-            authority.substringBefore(':')
+            ':' in authority.substringAfterLast('@')
         }
-        if (hostPart.isEmpty()) return null
+        if (hasExplicitPort && url.port !in 1..65535) return null
 
         val effectivePort = when {
-            port != -1 -> port
+            hasExplicitPort -> url.port
             scheme == "ws" -> DEFAULT_WS_PORT
             else -> null
         }
+        val host = if (':' in url.host) "[${url.host}]" else url.host
+        val hasPath = afterScheme.length > authority.length && afterScheme[authority.length] == '/'
         return buildString {
-            append(scheme).append("://").append(hostPart)
+            append(scheme).append("://").append(host)
             if (effectivePort != null) append(':').append(effectivePort)
-            append(uri.rawPath.orEmpty())
-            uri.rawQuery?.let { append('?').append(it) }
+            val path = url.encodedPath
+            if (path != "/" || hasPath) append(path)
+            url.encodedQuery?.let { append('?').append(it) }
         }
     }
 }
