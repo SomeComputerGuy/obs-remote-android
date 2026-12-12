@@ -155,7 +155,7 @@ private fun PreviewPane(
 private fun SceneGrid(scenes: List<String>, programScene: String?, enabled: Boolean, onSceneClick: (String) -> Unit, modifier: Modifier = Modifier) {
     if (scenes.isEmpty()) {
         Box(modifier, contentAlignment = Alignment.Center) {
-            Text(stringResource(R.string.no_scenes), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(stringResource(if (enabled) R.string.no_scenes else R.string.not_connected), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         return
     }

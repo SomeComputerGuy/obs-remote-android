@@ -39,7 +39,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var previewWidthPx = 640
     private var previewJob: Job? = null
     private var retryJob: Job? = null
-    private var pendingSettings: ConnectionSettings? = null
+    private val _draft = MutableStateFlow<ConnectionSettings?>(null)
+    val draft: StateFlow<ConnectionSettings?> = _draft.asStateFlow()
     private var storeJob: Job? = null
 
     init {
@@ -48,14 +49,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 when {
                     conn is ConnectionState.Connected -> {
                         retryJob?.cancel()
-                        pendingSettings?.let { settings ->
-                            pendingSettings = null; _saved.value = settings
+                        _draft.value?.let { settings ->
+                            _draft.value = null; _saved.value = settings
                             storeIo { store.save(settings) }
                         }
                         startPreviewLoop()
                     }
                     conn is ConnectionState.Failed && conn.authFailed -> {
-                        _preview.value = null; pendingSettings = null; _shouldBeConnected.value = false
+                        _preview.value = null; _shouldBeConnected.value = false
                         _authError.value = conn.message; _screen.value = UiScreen.Setup
                         previewJob?.cancel(); retryJob?.cancel()
                     }
@@ -76,7 +77,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun onStart() {
         if (foreground.value) { startPreviewLoop(); startRetryLoop(); return }
         foreground.value = true
-        val target = pendingSettings ?: _saved.value
+        val target = _draft.value ?: _saved.value
         if (target == null) { _screen.value = UiScreen.Setup; _shouldBeConnected.value = false; return }
         if (_screen.value == UiScreen.Main) { _shouldBeConnected.value = true; connectIfNeeded(target) }
         startPreviewLoop(); startRetryLoop()
@@ -90,7 +91,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun connectFromSetup(url: String, password: String) {
-        pendingSettings = ConnectionSettings(url, password)
+        _draft.value = ConnectionSettings(url, password)
         _authError.value = null; _preview.value = null
         _shouldBeConnected.value = true; _screen.value = UiScreen.Main
         client.connect(url, password)
@@ -100,8 +101,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun openSettings() { _screen.value = UiScreen.Setup }
 
     fun cancelSetup() {
-        _authError.value = null
-        val target = pendingSettings ?: _saved.value
+        _authError.value = null; _draft.value = null
+        val target = _saved.value
         if (target == null) { _screen.value = UiScreen.Setup; return }
         _screen.value = UiScreen.Main; _shouldBeConnected.value = true
         val conn = client.connection.value
@@ -112,7 +113,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun forget() {
-        pendingSettings = null; _saved.value = null; _authError.value = null; _shouldBeConnected.value = false
+        _draft.value = null; _saved.value = null; _authError.value = null; _shouldBeConnected.value = false
         _preview.value = null
         previewJob?.cancel(); retryJob?.cancel()
         storeIo { store.clear() }
@@ -120,7 +121,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun retry() {
-        val s = pendingSettings ?: _saved.value ?: return
+        val s = _draft.value ?: _saved.value ?: return
         _shouldBeConnected.value = true; client.connect(s.url, s.password)
     }
 
@@ -198,7 +199,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 while (isActive && retryActive()) {
                     delay(5_000)
                     if (isActive && retryActive()) {
-                        val target = pendingSettings ?: _saved.value
+                        val target = _draft.value ?: _saved.value
                         if (target != null) client.connect(target.url, target.password)
                     }
                 }
