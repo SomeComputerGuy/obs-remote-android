@@ -996,8 +996,8 @@ class ObsClientTest {
         val baseline = fake.sceneListRequests
         fake.failSceneList = true
         fake.sendEvent("SceneCreated", JSONObject().put("sceneName", "Scene D"))
-        withTimeout(10_000) { while (fake.sceneListRequests < baseline + 3) kotlinx.coroutines.delay(10) }
-        // Third failure leaves the loop in the 5s backoff rung; a new refresh must wake it now.
+        withTimeout(10_000) { while (fake.sceneListRequests < baseline + 3 || client.refreshBackoffWaits < 3) kotlinx.coroutines.delay(10) }
+        // refreshBackoffWaits increments only after the fresh backoff wake is published, so the loop is in the 5s wait now.
         fake.failSceneList = false
         fake.scenes = listOf("Scene A" to 0, "Scene B" to 1, "Scene D" to 2)
         fake.programScene = "Scene D"
@@ -1233,14 +1233,14 @@ class ObsClientTest {
         fake.screenshotRaw = null; assertArrayEquals(fake.screenshotBytes, client.screenshot("Scene B", 640))
     }
 
-    @Test fun refreshWakeDuringAttemptDoesNotSkipBackoff() = runBlocking {
+    @Test fun refreshWakeDuringAttemptRetriesPromptlyAfterFailedAttempt() = runBlocking {
         val fake = FakeObs(); val client = newClient()
         client.connect(startServer(fake), "testpassword"); awaitConnected(client); awaitScenes(client) { it.programScene == "Scene B" }
         fake.holdAllSceneListResponses = true; fake.heldSceneListFails = true; client.refresh()
         withTimeout(5_000) { while (fake.heldSceneListCount < 1) kotlinx.coroutines.delay(10) }
         val requests = fake.sceneListRequests
         fake.sendEvent("SceneCreated", JSONObject().put("sceneName", "Scene D")); fake.releaseHeldSceneList()
-        kotlinx.coroutines.delay(400)
-        assertEquals(requests, fake.sceneListRequests); assertEquals(ConnectionState.Connected, client.connection.value)
+        withTimeout(5_000) { while (fake.sceneListRequests <= requests) kotlinx.coroutines.delay(10) }
+        assertEquals(0, client.refreshBackoffWaits); assertEquals(ConnectionState.Connected, client.connection.value)
     }
 }

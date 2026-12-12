@@ -54,6 +54,7 @@ class ObsClient(
     private var identifySent = false
     private var refreshDirty = false
     private var refreshWake: CompletableDeferred<Unit>? = null
+    @Volatile internal var refreshBackoffWaits = 0
     private var refreshInitial = false
     private var collectionChanging = false
     private var initialDeadlineNs = 0L
@@ -269,10 +270,14 @@ class ObsClient(
         }
     }
 
-    private fun freshWake(myJob: Job?): CompletableDeferred<Unit> {
-        val wake = CompletableDeferred<Unit>()
-        synchronized(lock) { if (refreshJob === myJob) { refreshDirty = true; refreshWake = wake } }
-        return wake
+    private fun freshWake(myJob: Job?): CompletableDeferred<Unit>? {
+        return synchronized(lock) {
+            if (refreshJob !== myJob || refreshDirty) null else {
+                val wake = CompletableDeferred<Unit>()
+                refreshDirty = true; refreshWake = wake
+                wake
+            }
+        }
     }
 
     private suspend fun refreshLoop(gen: Int) {
@@ -280,7 +285,7 @@ class ObsClient(
         while (true) {
             val wake = CompletableDeferred<Unit>()
             val topJob = currentCoroutineContext()[Job]
-            synchronized(lock) { if (refreshJob === topJob) refreshWake = wake }
+            synchronized(lock) { if (refreshJob === topJob) { refreshWake = wake; refreshDirty = false } }
             val initial = synchronized(lock) { refreshInitial }
             var success = false
             try {
@@ -303,9 +308,11 @@ class ObsClient(
                     } else {
                         val myJob = currentCoroutineContext()[Job]
                         val waitWake = freshWake(myJob)
-                        val remainingMs = if (initial && deadlineNs != 0L)
-                            (TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime())).coerceAtLeast(1L) else 1_000L
-                        try { withTimeout(minOf(1_000L, remainingMs)) { waitWake.await() } } catch (e: TimeoutCancellationException) { }
+                        if (waitWake != null) {
+                            val remainingMs = if (initial && deadlineNs != 0L)
+                                (TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime())).coerceAtLeast(1L) else 1_000L
+                            try { withTimeout(minOf(1_000L, remainingMs)) { waitWake.await() } } catch (e: TimeoutCancellationException) { }
+                        }
                     }
                 } else if (!stale) {
                     failures++
@@ -314,8 +321,11 @@ class ObsClient(
                     } else {
                         val myJob = currentCoroutineContext()[Job]
                         val waitWake = freshWake(myJob)
-                        val backoff = when (failures) { 1 -> 1_000L; 2 -> 2_000L; 3 -> 5_000L; else -> 10_000L }
-                        try { withTimeout(backoff) { waitWake.await() } } catch (e: TimeoutCancellationException) { }
+                        if (waitWake != null) {
+                            refreshBackoffWaits++
+                            val backoff = when (failures) { 1 -> 1_000L; 2 -> 2_000L; 3 -> 5_000L; else -> 10_000L }
+                            try { withTimeout(backoff) { waitWake.await() } } catch (e: TimeoutCancellationException) { }
+                        }
                     }
                 }
             }
