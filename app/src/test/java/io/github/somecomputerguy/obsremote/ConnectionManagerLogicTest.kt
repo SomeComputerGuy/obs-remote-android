@@ -72,21 +72,16 @@ class ConnectionManagerLogicTest {
         assertTrue(retryStillValid(1, 1, saved, saved))
         assertTrue(retryStillValid(1, 1, draft, draft))
     }
-    @Test fun promotionSaveStaleWhenSupersededOrForgotten() {
+    @Test fun promotionClaimableOnlyWhenDraftAndPreviousIntact() {
         val settings = ConnectionSettings("ws://a:4455", "pw")
         val other = ConnectionSettings("ws://b:4455", "pw")
-        assertFalse(promotionSaveStale(1, 1, settings, settings))
-        assertTrue(promotionSaveStale(1, 2, settings, settings))
-        assertTrue(promotionSaveStale(1, 1, null, settings))
-        assertTrue(promotionSaveStale(1, 1, other, settings))
-    }
-    @Test fun promotionRestoreDraftOnlyWhenClaimIntactAndNoDraft() {
-        val settings = ConnectionSettings("ws://a:4455", "pw")
-        val other = ConnectionSettings("ws://b:4455", "pw")
-        assertTrue(promotionRestoreDraft(settings, null, settings))
-        assertFalse(promotionRestoreDraft(settings, other, settings))
-        assertFalse(promotionRestoreDraft(other, null, settings))
-        assertFalse(promotionRestoreDraft(null, null, settings))
+        val previous = ConnectionSettings("ws://old:4455", "pw")
+        assertTrue(promotionClaimable(settings, previous, settings, previous))
+        assertTrue(promotionClaimable(settings, null, settings, null))
+        assertFalse(promotionClaimable(null, previous, settings, previous))
+        assertFalse(promotionClaimable(other, previous, settings, previous))
+        assertFalse(promotionClaimable(settings, other, settings, previous))
+        assertFalse(promotionClaimable(settings, settings, settings, previous))
     }
     @Test fun screenshotSampleSizeDownsamplesToRequestedWidth() {
         assertEquals(1, screenshotSampleSize(640, 360, 640))
@@ -146,11 +141,18 @@ class ConnectionManagerLogicTest {
         assertFalse(authFailureAppliesToAttempt(auth, ConnectionState.Connecting, -1, 3))
         assertFalse(authFailureAppliesToAttempt(ConnectionState.Failed("x", false), ConnectionState.Failed("x", false), -1, 3))
     }
-    @Test fun promotionFailureClaimIntactNeedsSameGeneration() {
-        val s = ConnectionSettings("ws://a:4455", "pw")
-        assertTrue(promotionFailureClaimIntact(s, s, 2, 2))
-        assertFalse(promotionFailureClaimIntact(s, s, 2, 3))
-        assertFalse(promotionFailureClaimIntact(null, s, 2, 2))
-        assertFalse(promotionFailureClaimIntact(ConnectionSettings("ws://b:4455", "pw"), s, 2, 2))
+    @Test fun authFailureAppliesAtPendingClearOnlyForCurrentGeneration() {
+        val auth = ConnectionState.Failed("Wrong password", true)
+        assertTrue(authFailureAppliesAtPendingClear(auth, 3, 3))
+        assertFalse(authFailureAppliesAtPendingClear(auth, 2, 3))
+        assertFalse(authFailureAppliesAtPendingClear(ConnectionState.Connecting, 3, 3))
+        assertFalse(authFailureAppliesAtPendingClear(ConnectionState.Failed("x", false), 3, 3))
+        assertFalse(authFailureAppliesAtPendingClear(ConnectionState.Disconnected, 3, 3))
+    }
+    @Test fun serviceStartFailureRetriesOnlyWhenCurrentAndForeground() {
+        assertTrue(serviceStartFailureShouldRetry(true, false))
+        assertFalse(serviceStartFailureShouldRetry(true, true))
+        assertFalse(serviceStartFailureShouldRetry(false, false))
+        assertFalse(serviceStartFailureShouldRetry(false, true))
     }
 }

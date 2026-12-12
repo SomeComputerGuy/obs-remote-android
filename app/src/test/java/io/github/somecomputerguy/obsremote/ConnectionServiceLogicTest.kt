@@ -23,4 +23,10 @@ class ConnectionServiceLogicTest {
         assertTrue(disconnectIntentStale(-1L, null, 0L, "ws://a:4455"))
         assertTrue(disconnectIntentStale(0L, null, 0L, "ws://a:4455"))
     }
+    @Test fun notificationPostStaleWhenTextFingerprintOrStoppedChanged() {
+        assertFalse(notificationPostStale("t", "f", "t", "f", false))
+        assertTrue(notificationPostStale("t", "f", "t2", "f", false))
+        assertTrue(notificationPostStale("t", "f", "t", "f2", false))
+        assertTrue(notificationPostStale("t", "f", "t", "f", true))
+    }
 }
