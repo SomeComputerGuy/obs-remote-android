@@ -30,6 +30,7 @@ class ObsClient(
     private val http: OkHttpClient = defaultClient(),
     internal val requestTimeoutMs: Long = 10_000L,
     internal val identifyTimeoutMs: Long = 10_000L,
+    internal val initialLoadTimeoutMs: Long = 10_000L,
 ) {
     private val _connection = MutableStateFlow<ConnectionState>(ConnectionState.Disconnected)
     val connection: StateFlow<ConnectionState> = _connection.asStateFlow()
@@ -43,6 +44,9 @@ class ObsClient(
     private var terminalLatch = false
     private var identified = false
     private var eventVersion = 0L
+    private var refreshJob: Job? = null
+    private var refreshDirty = false
+    private var refreshInitial = false
     private val pending = ConcurrentHashMap<String, CompletableDeferred<JSONObject>>()
 
     fun connect(url: String, password: String) {
@@ -54,6 +58,8 @@ class ObsClient(
             terminalLatch = false
             identified = false
             eventVersion = 0L
+            refreshJob?.cancel()
+            refreshJob = null
             old = socket
             socket = null
         }
@@ -110,6 +116,8 @@ class ObsClient(
             generation++
             terminalLatch = false
             identified = false
+            refreshJob?.cancel()
+            refreshJob = null
             ws = socket
             socket = null
         }
@@ -146,14 +154,16 @@ class ObsClient(
         }
     }
 
-    private suspend fun request(type: String, data: JSONObject?): JSONObject {
-        val ws = socket
-        if (ws == null || _connection.value !is ConnectionState.Connected) {
-            throw IllegalStateException("Not connected")
-        }
+    private suspend fun request(type: String, data: JSONObject?, timeoutMs: Long = requestTimeoutMs): JSONObject {
         val id = UUID.randomUUID().toString()
         val deferred = CompletableDeferred<JSONObject>()
-        pending[id] = deferred
+        val ws: WebSocket
+        synchronized(lock) {
+            val s = socket
+            if (s == null || _connection.value !is ConnectionState.Connected) throw IllegalStateException("Not connected")
+            ws = s
+            pending[id] = deferred
+        }
         val d = JSONObject().put("requestType", type).put("requestId", id)
         if (data != null) d.put("requestData", data)
         if (!ws.send(JSONObject().put("op", 6).put("d", d).toString())) {
@@ -161,7 +171,7 @@ class ObsClient(
             throw ObsRequestException(-1, "Send failed")
         }
         return try {
-            withTimeout(requestTimeoutMs) { deferred.await() }
+            withTimeout(timeoutMs) { deferred.await() }
         } catch (e: TimeoutCancellationException) {
             throw ObsRequestException(-1, "Timed out")
         } finally {
@@ -170,21 +180,47 @@ class ObsClient(
     }
 
     private fun failPending(message: String) {
-        val all = pending.values.toList()
-        pending.clear()
+        val all = synchronized(lock) { pending.values.toList().also { pending.clear() } }
         all.forEach { it.completeExceptionally(ObsRequestException(-1, message)) }
     }
 
     private fun launchRefresh(gen: Int, initial: Boolean) {
-        scope.launch {
+        synchronized(lock) {
+            if (gen != generation || terminalLatch) return
+            if (refreshJob?.isActive == true) {
+                refreshDirty = true
+                if (initial) refreshInitial = true
+                return
+            }
+            refreshDirty = false
+            refreshInitial = initial
+            refreshJob = scope.launch { refreshLoop(gen) }
+        }
+    }
+
+    private suspend fun refreshLoop(gen: Int) {
+        while (true) {
+            val initial = synchronized(lock) { refreshInitial }
             try {
-                refreshScenes(gen)
+                refreshScenes(gen, if (initial) initialLoadTimeoutMs else requestTimeoutMs)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 val stale = synchronized(lock) { gen != generation || terminalLatch }
                 if (initial && !stale) failInitialLoad(gen, e)
             }
+            val again = synchronized(lock) {
+                refreshInitial = false
+                if (gen != generation || terminalLatch || !refreshDirty) {
+                    refreshJob = null
+                    refreshDirty = false
+                    false
+                } else {
+                    refreshDirty = false
+                    true
+                }
+            }
+            if (!again) return
         }
     }
 
@@ -203,13 +239,13 @@ class ObsClient(
         ws?.cancel()
     }
 
-    private suspend fun refreshScenes(gen: Int) {
+    private suspend fun refreshScenes(gen: Int, timeoutMs: Long) {
         while (true) {
             val versionAtRequest = synchronized(lock) {
                 if (gen != generation || terminalLatch) throw CancellationException("Stale connection")
                 eventVersion
             }
-            val data = request("GetSceneList", null)
+            val data = request("GetSceneList", null, timeoutMs)
             val program = if (data.isNull("currentProgramSceneName")) null
                 else data.optString("currentProgramSceneName").ifEmpty { null }
             val snapshot = SceneState(parseSceneNames(data.optJSONArray("scenes")), program)
@@ -224,6 +260,7 @@ class ObsClient(
                 }
             }
             if (done) return
+            delay(150)
         }
     }
 
