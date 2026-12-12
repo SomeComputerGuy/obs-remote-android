@@ -79,10 +79,12 @@ class SettingsStore(context: Context) {
         } catch (e: Exception) {
             false
         }
-        try {
-            keyStore().deleteEntry(ALIAS)
-        } catch (e: Exception) {
-            // Best effort: preferences are already gone, a leftover key is harmless.
+        if (committed) {
+            try {
+                keyStore().deleteEntry(ALIAS)
+            } catch (e: Exception) {
+                // Best effort: preferences are gone, a leftover key is harmless.
+            }
         }
         return committed
     }
