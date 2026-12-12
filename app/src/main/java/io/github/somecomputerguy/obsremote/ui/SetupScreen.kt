@@ -168,10 +168,10 @@ fun SetupScreen(viewModel: AppViewModel) {
             stringResource(R.string.setup_help), style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp, bottom = 24.dp),
         )
-        FilledTonalButton(onClick = scan.onScanRequested, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)) {
-            Icon(painterResource(R.drawable.ic_qr_code_scanner), contentDescription = null, Modifier.size(ButtonDefaults.IconSize))
-            Spacer(Modifier.size(ButtonDefaults.IconSpacing))
-            Text(stringResource(R.string.scan_qr_code))
+        Button(onClick = scan.onScanRequested, modifier = Modifier.fillMaxWidth().heightIn(min = 88.dp)) {
+            Icon(painterResource(R.drawable.ic_qr_code_scanner), contentDescription = null, Modifier.size(36.dp))
+            Spacer(Modifier.size(12.dp))
+            Text(stringResource(R.string.scan_qr_code), style = MaterialTheme.typography.titleLarge)
         }
         QrScanErrors(scan)
         Row(Modifier.fillMaxWidth().padding(vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -212,7 +212,7 @@ fun SetupScreen(viewModel: AppViewModel) {
             modifier = Modifier.fillMaxWidth().padding(top = 4.dp).focusRequester(passwordFocus),
         )
         formError?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 8.dp)) }
-        Button(
+        FilledTonalButton(
             onClick = onConnect,
             modifier = Modifier.fillMaxWidth().padding(top = 20.dp).heightIn(min = 48.dp),
         ) { Text(stringResource(R.string.connect)) }
