@@ -154,7 +154,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onStart() {
         foreground.value = true
-        if (!manager.settingsLoaded.value) return
+        if (!manager.settingsLoaded.value || !screenDecided) return
         val target = manager.draft.value ?: manager.savedSettings.value
         if (target == null) {
             _screen.value = UiScreen.Setup
