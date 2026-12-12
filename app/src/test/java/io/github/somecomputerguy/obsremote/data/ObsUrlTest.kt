@@ -33,6 +33,9 @@ class ObsUrlTest {
         "ws://obs.example.com:65535" to "ws://obs.example.com:65535",
         "my_obs.local" to "ws://my_obs.local:4455",
         "ws://[fe80::1%25wlan0]" to null,
+        "192.168.1.10:" to null,
+        "ws://[fd00::1]:" to null,
+        "ws://@[fd00::1]" to null,
     )
 
     @Test
