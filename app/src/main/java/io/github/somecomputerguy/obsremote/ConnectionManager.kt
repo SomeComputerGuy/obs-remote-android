@@ -208,7 +208,7 @@ class ConnectionManager private constructor(context: Context) {
         val gen = synchronized(connectLock) { connectGeneration++; _shouldBeConnected.value = false; retryAttempt = 0; retryJob?.cancel(); retryJob = null; connectGeneration }
         disconnectClient(); stopService(gen)
     }
-    fun forget() {
+    fun forget(): Job {
         _scenesLoaded.value = false
         val prevShould = _shouldBeConnected.value
         val (prevSaved, prevDraft, gen) = synchronized(connectLock) {
@@ -218,7 +218,7 @@ class ConnectionManager private constructor(context: Context) {
             retryAttempt = 0; retryJob?.cancel(); retryJob = null
             Triple(s, d, connectGeneration)
         }
-        storeIo {
+        return scope.launch(storeDispatcher) {
             if (store.clear()) {
                 if (synchronized(connectLock) { connectGeneration == gen }) { disconnectClient(); stopService(gen) }
             } else {
