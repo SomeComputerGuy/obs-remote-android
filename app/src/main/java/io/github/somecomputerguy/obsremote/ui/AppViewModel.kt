@@ -76,6 +76,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val draft = manager.draft
     val connection = manager.connection
     val scenes = manager.scenes
+    val displayScenes = manager.displayScenes
+    val holdMode = manager.holdMode
+    val hasCustomOrder = manager.hasCustomOrder
     val scenesLoaded = manager.scenesLoaded
     val shouldBeConnected = manager.shouldBeConnected
     val settingsLoaded = manager.settingsLoaded
@@ -364,6 +367,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun setProgramScene(name: String) {
         sceneSwitches.trySend(name to tapSeq)
     }
+
+    fun setHoldMode(enabled: Boolean) = manager.setHoldMode(enabled)
+    fun resetSceneOrder() = manager.resetSceneOrder()
+    fun onSceneOrderChanged(ordered: List<String>) = manager.onSceneOrderChanged(ordered)
 
     private fun string(resId: Int): String = getApplication<Application>().getString(resId)
 
