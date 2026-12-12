@@ -15,7 +15,8 @@ class ConnectionService : Service() {
         super.onCreate()
         manager = ConnectionManager.get(applicationContext)
         createChannel()
-        startForegroundWith(buildNotification(currentText()))
+        val text = currentText()
+        startForegroundWith(buildNotification(text), text)
         scope.launch { manager.connection.collect { refresh() } }
         scope.launch { manager.scenes.collect { refresh() } }
     }
@@ -36,8 +37,8 @@ class ConnectionService : Service() {
         lastText = text
         getSystemService(NotificationManager::class.java)?.notify(NOTIFICATION_ID, buildNotification(text))
     }
-    private fun startForegroundWith(notification: Notification) {
-        lastText = currentText()
+    private fun startForegroundWith(notification: Notification, text: String) {
+        lastText = text
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
             startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         else startForeground(NOTIFICATION_ID, notification)
