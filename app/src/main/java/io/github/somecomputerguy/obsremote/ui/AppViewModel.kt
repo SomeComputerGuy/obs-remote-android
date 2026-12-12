@@ -11,6 +11,7 @@ import io.github.somecomputerguy.obsremote.R
 import io.github.somecomputerguy.obsremote.obs.ConnectionState
 import io.github.somecomputerguy.obsremote.obs.ObsRequestException
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
 
 sealed interface UiScreen { data object Setup : UiScreen; data object Main : UiScreen }
@@ -34,12 +35,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val _setupPassword = MutableStateFlow(initialSettings?.password ?: "")
     val setupAddress: StateFlow<String> = _setupAddress.asStateFlow()
     val setupPassword: StateFlow<String> = _setupPassword.asStateFlow()
+    private val _previewStale = MutableStateFlow(false)
+    val previewStale: StateFlow<Boolean> = _previewStale.asStateFlow()
     private val _authError = MutableStateFlow<String?>(
         if (unreadableInitial) string(R.string.password_unreadable) else null,
     )
     val authError: StateFlow<String?> = _authError.asStateFlow()
-    private val _snackbar = MutableSharedFlow<String>(extraBufferCapacity = 8)
-    val snackbarEvents: SharedFlow<String> = _snackbar
+    private val _snackbar = Channel<String>(Channel.BUFFERED)
+    val snackbarEvents: Flow<String> = _snackbar.receiveAsFlow()
     private val foreground = MutableStateFlow(false)
     private var previewWidthPx = 640
     private var previewJob: Job? = null
@@ -78,7 +81,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch {
-            manager.events.collect { _snackbar.tryEmit(it) }
+            manager.events.collect { _snackbar.send(it) }
         }
         viewModelScope.launch {
             var prev = _screen.value
@@ -177,9 +180,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 manager.setProgramScene(name)
             } catch (e: CancellationException) { throw e
-            } catch (e: ObsRequestException) { _snackbar.tryEmit(e.message ?: string(R.string.obs_rejected))
-            } catch (e: IllegalStateException) { _snackbar.tryEmit(e.message ?: string(R.string.not_connected))
-            } catch (e: Exception) { _snackbar.tryEmit(e.message ?: string(R.string.scene_switch_failed)) }
+            } catch (e: ObsRequestException) { _snackbar.trySend(e.message ?: string(R.string.obs_rejected))
+            } catch (e: IllegalStateException) { _snackbar.trySend(e.message ?: string(R.string.not_connected))
+            } catch (e: Exception) { _snackbar.trySend(e.message ?: string(R.string.scene_switch_failed)) }
         }
     }
 
@@ -193,6 +196,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (previewJob?.isActive == true || !previewActive()) return
         val job = viewModelScope.launch {
             var backoffMs = 100L
+            var lastGoodAt = System.nanoTime()
             try {
                 while (isActive && previewActive()) {
                     val scene = manager.scenes.value.programScene ?: break
@@ -207,6 +211,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     if (bitmap != null) {
                         if (previewActive() && manager.scenes.value.programScene == scene) _preview.value = bitmap
                         backoffMs = 100L
+                        lastGoodAt = System.nanoTime()
+                        _previewStale.value = false
+                    } else if ((System.nanoTime() - lastGoodAt) / 1_000_000 >= 3_000L) {
+                        _previewStale.value = true
                     }
                     delay(backoffMs)
                     if (bitmap == null) backoffMs = (backoffMs * 2).coerceAtMost(2_000L)
