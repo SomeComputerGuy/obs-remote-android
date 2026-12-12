@@ -1,5 +1,7 @@
 # OBS Remote
 
+![OBS Remote: scene switcher for OBS Studio](docs/banner.jpg)
+
 A native Android app that remote-controls OBS Studio: switch the program
 scene and see a live picture of the program output. Inspired by
 [obs-web](https://github.com/Niek/obs-web).
