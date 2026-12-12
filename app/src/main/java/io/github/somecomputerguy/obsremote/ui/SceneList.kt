@@ -2,8 +2,12 @@ package io.github.somecomputerguy.obsremote.ui
 
 import android.os.SystemClock
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -34,6 +38,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -41,6 +50,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -117,14 +127,10 @@ fun SceneList(
             var holdProgress by remember(name) { mutableFloatStateOf(0f) }
             val haptic = LocalHapticFeedback.current
             val latestOnSceneClick by rememberUpdatedState(onSceneClick)
+            val focusSource = remember { MutableInteractionSource() }
+            val rowFocused by focusSource.collectIsFocusedAsState()
 
             val accessibilityActions = buildList {
-                if (!isProgram && enabled) {
-                    add(CustomAccessibilityAction(switchLabel) {
-                        onSceneClick(name)
-                        true
-                    })
-                }
                 if (index > 0) {
                     add(CustomAccessibilityAction(moveUpLabel) {
                         val current = scenesState
@@ -182,6 +188,16 @@ fun SceneList(
                         Modifier
                             .weight(1f)
                             .fillMaxHeight()
+                            .focusable(enabled = !isProgram && enabled, interactionSource = focusSource)
+                            .onKeyEvent { event ->
+                                if (!isProgram && enabled && event.type == KeyEventType.KeyDown &&
+                                    (event.key == Key.Enter || event.key == Key.NumPadEnter || event.key == Key.Spacebar)
+                                ) {
+                                    onSceneClick(name)
+                                    true
+                                } else false
+                            }
+                            .border(if (rowFocused) 2.dp else 0.dp, MaterialTheme.colorScheme.primary)
                             .pointerInput(name, enabled, isProgram, holdDelayMs) {
                                 if (!enabled || isProgram) return@pointerInput
                                 val holdMs = holdDelayMs.toLong().coerceIn(0L, 1000L)
@@ -279,6 +295,12 @@ fun SceneList(
                                     customActions = accessibilityActions
                                 } else {
                                     stateDescription = if (enabled) (if (holdDelayMs > 0) holdHint else tapHint) else notConnectedText
+                                    if (enabled) {
+                                        onClick(label = switchLabel) {
+                                            onSceneClick(name)
+                                            true
+                                        }
+                                    }
                                     customActions = accessibilityActions
                                 }
                             },
