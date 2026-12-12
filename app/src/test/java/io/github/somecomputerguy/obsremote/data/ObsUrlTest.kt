@@ -87,4 +87,10 @@ class ObsUrlTest {
             assertEquals("input <$input>", expected, ObsUrl.normalize(input))
         }
     }
+
+    @Test
+    fun unicodeFormatAndSlashLikeCharsInHostRejected() {
+        val bad = listOf('​', '‌', '‍', '‎', '‏', '⁠', '﻿', '­', '‮', '؜', '᠎', ' ', ' ', '⁄', '∕')
+        for (c in bad) assertEquals("U+%04X".format(c.code), null, ObsUrl.normalize("ws://obs${c}example.com"))
+    }
 }

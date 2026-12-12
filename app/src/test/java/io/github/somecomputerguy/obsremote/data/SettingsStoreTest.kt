@@ -41,9 +41,10 @@ class SettingsStoreTest {
     }
     private class FakeCipher(var badAliases: MutableSet<String> = mutableSetOf()) : PasswordCipher {
         val deleted = mutableListOf<String>()
+        val deleteFailures = mutableMapOf<String, Int>()
         override fun encrypt(password: String, alias: String): Pair<String, String> { if (alias in badAliases) throw InvalidKeyException(); return "iv" to Base64.getEncoder().encodeToString("$alias|$password".toByteArray()) }
         override fun decrypt(ivText: String, ctText: String, alias: String): String { val raw = String(Base64.getDecoder().decode(ctText)); if (!raw.startsWith("$alias|")) throw InvalidKeyException(); return raw.removePrefix("$alias|") }
-        override fun deleteEntry(alias: String) { deleted += alias; badAliases.remove(alias) }
+        override fun deleteEntry(alias: String) { val n = deleteFailures[alias] ?: 0; if (n > 0) { deleteFailures[alias] = n - 1; throw KeyStoreException("x") }; deleted += alias; badAliases.remove(alias) }
     }
     private fun store(prefs: FakePrefs, cipher: FakeCipher = FakeCipher()) = SettingsStore(prefs, cipher)
     @Test fun saveLoadRoundTripAndEmptyPassword() {
@@ -65,12 +66,25 @@ class SettingsStoreTest {
     @Test fun failedSaveRollsBackAndFailedRollbackStillReportsFailure() {
         val prefs = FakePrefs(); val store = store(prefs); val old = ConnectionSettings("ws://old:4455", "oldpw"); assertTrue(store.save(old))
         prefs.commits += listOf(false, true); assertFalse(store.save(ConnectionSettings("ws://new:4455", "newpw"))); assertEquals(old, store.load())
-        prefs.commits += listOf(false, false); assertFalse(store.save(ConnectionSettings("ws://new:4455", "newpw")))
+        prefs.commits += listOf(false, false); assertFalse(store.save(ConnectionSettings("ws://new:4455", "newpw"))); assertEquals(old, store.load())
     }
     @Test fun failedClearRollsBackAndFailedRollbackStillReportsFailure() {
         val prefs = FakePrefs(); val store = store(prefs); val old = ConnectionSettings("ws://old:4455", "oldpw"); assertTrue(store.save(old))
         prefs.commits += listOf(false, true); assertFalse(store.clear()); assertEquals(old, store.load())
-        prefs.commits += listOf(false, false); assertFalse(store.clear())
+        prefs.commits += listOf(false, false); assertFalse(store.clear()); assertEquals(old, store.load())
+    }
+    @Test fun emptyPasswordSaveDeletesStoredKeyAndDeleteFailureRollsBack() {
+        val prefs = FakePrefs(); val cipher = FakeCipher(); val store = store(prefs, cipher)
+        assertTrue(store.save(ConnectionSettings("ws://h:4455", "pw"))); assertTrue(store.save(ConnectionSettings("ws://h:4455", "")))
+        assertEquals(listOf("obsr_password"), cipher.deleted)
+        assertTrue(store.save(ConnectionSettings("ws://h:4455", "pw"))); cipher.deleteFailures["obsr_password"] = 99
+        assertFalse(store.save(ConnectionSettings("ws://h:4455", ""))); assertEquals("pw", store.load()?.password)
+    }
+    @Test fun clearAndRotationReportKeyDeleteFailure() {
+        val prefs = FakePrefs(); val cipher = FakeCipher(); val store = store(prefs, cipher)
+        assertTrue(store.save(ConnectionSettings("ws://h:4455", "pw"))); cipher.deleteFailures["obsr_password_2"] = 99; assertFalse(store.clear())
+        val prefs2 = FakePrefs(); val cipher2 = FakeCipher(mutableSetOf("obsr_password")); val store2 = store(prefs2, cipher2)
+        cipher2.deleteFailures["obsr_password"] = 99; assertFalse(store2.save(ConnectionSettings("ws://h:4455", "pw"))); assertNull(store2.load())
     }
     @Test fun loadWithNonStringUrlOrPartialCiphertextIsUnreadable() {
         val prefs = FakePrefs(); prefs.map["url"] = 4455; assertEquals(ConnectionSettings("", "", true), store(prefs).load())

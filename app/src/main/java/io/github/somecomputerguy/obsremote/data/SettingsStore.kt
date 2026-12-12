@@ -56,7 +56,10 @@ class SettingsStore internal constructor(private val prefs: SettingsPrefs, priva
             val editor = prefs.edit().putString(KEY_URL, settings.url)
             if (settings.password.isEmpty()) {
                 if (settings.passwordUnreadable) editor.commit()
-                else editor.remove(KEY_PW_IV).remove(KEY_PW_CT).remove(KEY_PW_ALIAS).commit()
+                else {
+                    val storedAlias = prefs.getString(KEY_PW_ALIAS)?.takeIf { it == ALIAS || it == ALIAS_ALT } ?: ALIAS
+                    editor.remove(KEY_PW_IV).remove(KEY_PW_CT).remove(KEY_PW_ALIAS).commit() && deleteKey(storedAlias)
+                }
             } else {
                 val currentAlias = prefs.getString(KEY_PW_ALIAS)?.takeIf { it == ALIAS || it == ALIAS_ALT } ?: ALIAS
                 var result: Pair<String, Pair<String, String>>? = null
@@ -79,19 +82,13 @@ class SettingsStore internal constructor(private val prefs: SettingsPrefs, priva
                     .putString(KEY_PW_IV, finalResult.second.first)
                     .putString(KEY_PW_CT, finalResult.second.second)
                     .commit()
-                if (written && finalResult.first != currentAlias) {
-                    try {
-                        cipher.deleteEntry(currentAlias)
-                    } catch (e: Exception) {
-                        // New ciphertext is committed; a leftover old key is harmless.
-                    }
-                }
-                written
+                if (written && finalResult.first != currentAlias && !deleteKey(currentAlias)) false else written
             }
         } catch (e: Exception) {
             false
         }
-        val restored = if (committed || before == null) true else restoreSnapshot(before)
+        val snapshot = before
+        val restored = if (committed || snapshot == null) true else restoreWithRetry { restoreSnapshot(snapshot) }
         return committed && restored
     }
 
@@ -104,15 +101,17 @@ class SettingsStore internal constructor(private val prefs: SettingsPrefs, priva
             false
         }
         if (committed) {
-            // Best effort per key: preferences are gone, a leftover key is harmless.
-            try { cipher.deleteEntry(ALIAS) } catch (e: Exception) { }
-            try { cipher.deleteEntry(ALIAS_ALT) } catch (e: Exception) { }
-            return true
+            val a = deleteKey(ALIAS); val b = deleteKey(ALIAS_ALT); return a && b
         }
-        val restored = before?.let { restoreAll(it) } ?: false
+        val restored = before?.let { restoreWithRetry { restoreAll(it) } } ?: false
         return committed && restored
     }
 
+    private fun restoreWithRetry(restore: () -> Boolean): Boolean { repeat(3) { if (restore()) return true }; return false }
+    private fun deleteKey(alias: String): Boolean {
+        try { cipher.deleteEntry(alias); return true } catch (e: Exception) { }
+        return try { cipher.deleteEntry(alias); true } catch (e: Exception) { false }
+    }
     private fun restoreSnapshot(before: Map<String, *>): Boolean = try { val e = prefs.edit(); for (k in KEYS) { val v = before[k] as? String; if (v == null) e.remove(k) else e.putString(k, v) }; e.commit() } catch (e: Exception) { false }
     private fun restoreAll(before: Map<String, *>): Boolean = try { val e = prefs.edit().clear(); for ((k, v) in before) if (v is String) e.putString(k, v); e.commit() } catch (e: Exception) { false }
 
