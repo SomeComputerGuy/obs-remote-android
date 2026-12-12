@@ -51,6 +51,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val _setupPassword = MutableStateFlow("")
     val setupAddress: StateFlow<String> = _setupAddress.asStateFlow()
     val setupPassword: StateFlow<String> = _setupPassword.asStateFlow()
+    private val _setupVisit = MutableStateFlow(0)
+    val setupVisit: StateFlow<Int> = _setupVisit.asStateFlow()
     private val _previewStale = MutableStateFlow(false)
     val previewStale: StateFlow<Boolean> = _previewStale.asStateFlow()
     private val _authError = MutableStateFlow<String?>(null)
@@ -96,6 +98,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             _screen.value = UiScreen.Setup
                             previewJob?.cancel()
                         } else {
+                            _formError.value = conn.message
                             previewJob?.cancel()
                         }
                     }
@@ -143,6 +146,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun seedSetupForm() {
+        _setupVisit.value += 1
         val s = manager.draft.value ?: manager.savedSettings.value
         _setupAddress.value = s?.url ?: ""
         _setupPassword.value = s?.password ?: ""
@@ -244,6 +248,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun clearAuthError() { _authError.value = null }
+
+    fun reportNotificationDenied() { _snackbar.trySend(string(R.string.notification_denied)) }
+
+    fun requeueSnackbar(message: String) { _snackbar.trySend(message) }
 
     fun reportPreviewWidth(px: Int) {
         previewWidthPx = previewRequestWidth(px, previewWidthPx)

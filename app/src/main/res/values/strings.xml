@@ -41,4 +41,6 @@
     <string name="not_obs_code">Not an OBS connect code</string>
     <string name="disconnect">Disconnect</string>
     <string name="notification_channel_connection">Connection</string>
+    <string name="cant_connect_prefix">Can\'t connect</string>
+    <string name="notification_denied">Notifications are off, so the connection notification (with Disconnect) will be hidden. Disconnect from the top bar in the app instead.</string>
 </resources>

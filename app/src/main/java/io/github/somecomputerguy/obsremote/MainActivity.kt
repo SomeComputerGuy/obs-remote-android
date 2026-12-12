@@ -36,6 +36,7 @@ import io.github.somecomputerguy.obsremote.ui.MainScreen
 import io.github.somecomputerguy.obsremote.ui.SetupScreen
 import io.github.somecomputerguy.obsremote.ui.UiScreen
 import io.github.somecomputerguy.obsremote.ui.theme.ObsRemoteTheme
+import kotlinx.coroutines.CancellationException
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -51,13 +52,16 @@ class MainActivity : ComponentActivity() {
                 val lifecycleOwner = LocalLifecycleOwner.current
                 LaunchedEffect(lifecycleOwner) {
                     lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                        viewModel.snackbarEvents.collect { snackbarHostState.showSnackbar(it) }
+                        viewModel.snackbarEvents.collect { message ->
+                            try { snackbarHostState.showSnackbar(message) }
+                            catch (e: CancellationException) { viewModel.requeueSnackbar(message); throw e }
+                        }
                     }
                 }
                 val context = LocalContext.current
                 val notificationLauncher = rememberLauncherForActivityResult(
                     ActivityResultContracts.RequestPermission(),
-                ) {}
+                ) { granted -> if (!granted) viewModel.reportNotificationDenied() }
                 var notificationAsked by rememberSaveable { mutableStateOf(viewModel.shouldBeConnected.value) }
                 LaunchedEffect(shouldBeConnected) {
                     if (!shouldBeConnected) {
@@ -76,7 +80,7 @@ class MainActivity : ComponentActivity() {
                 LifecycleEventEffect(Lifecycle.Event.ON_STOP) { if (!isChangingConfigurations) viewModel.onStop() }
                 Scaffold(snackbarHost = {
                     SnackbarHost(snackbarHostState) { data ->
-                        Snackbar { Text(data.visuals.message, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                        Snackbar { Text(data.visuals.message, maxLines = 3, overflow = TextOverflow.Ellipsis) }
                     }
                 }) {
                     Surface(Modifier.fillMaxSize()) {

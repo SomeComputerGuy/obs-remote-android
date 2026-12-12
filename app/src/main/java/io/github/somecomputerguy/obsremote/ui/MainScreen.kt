@@ -111,7 +111,7 @@ fun MainScreen(viewModel: AppViewModel) {
                 Surface(color = MaterialTheme.colorScheme.errorContainer) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            cantConnectText(bannerMessage), style = MaterialTheme.typography.bodyMedium,
+                            cantConnectText(bannerMessage, stringResource(R.string.cant_connect_prefix)), style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.weight(1f),
                             maxLines = 3, overflow = TextOverflow.Ellipsis,
                         )
@@ -223,8 +223,8 @@ private fun SceneGrid(scenes: List<String>, programScene: String?, enabled: Bool
     }
 }
 
-internal fun cantConnectText(message: String): String =
-    if (message.startsWith("Can't connect")) message else "Can't connect: $message"
+internal fun cantConnectText(message: String, prefix: String = "Can't connect"): String =
+    if (message.startsWith(prefix)) message else "$prefix: $message"
 
 private fun hostOf(url: String): String {
     val uri = runCatching { URI(url) }.getOrNull()
