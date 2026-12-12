@@ -8,7 +8,6 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
 import okio.ByteString
 import okhttp3.OkHttpClient
@@ -57,9 +56,15 @@ private class FakeObs(
     var sendHello: Boolean = true,
     var screenshotData: String? = null,
     var screenshotFail: Boolean = false,
+    var authenticationOverride: JSONObject? = null,
+    var sendSecondHello: Boolean = false,
+    var messagesAfterIdentify: List<String> = emptyList(),
+    var omitSetRequestStatus: Boolean = false,
+    var setFailComment: String? = null,
 ) : WebSocketListener() {
     @Volatile var socket: WebSocket? = null
     @Volatile var identify: JSONObject? = null
+    @Volatile var identifyCount = 0
     @Volatile var lastSetScene: String? = null
     @Volatile var lastScreenshot: JSONObject? = null
     val identifyReceived = CompletableDeferred<Unit>()
@@ -86,12 +91,11 @@ private class FakeObs(
             .put("obsWebSocketVersion", "5.5.2")
             .put("rpcVersion", 1)
         if (authRequired) {
-            d.put(
-                "authentication",
-                JSONObject().put("challenge", "mychallenge456=").put("salt", "mysalt123="),
-            )
+            d.put("authentication", authenticationOverride ?: JSONObject().put("challenge", "mychallenge456=").put("salt", "mysalt123="))
         }
-        webSocket.send(JSONObject().put("op", 0).put("d", d).toString())
+        val hello = JSONObject().put("op", 0).put("d", d).toString()
+        webSocket.send(hello)
+        if (sendSecondHello) webSocket.send(hello)
     }
 
     override fun onMessage(webSocket: WebSocket, text: String) {
@@ -100,6 +104,7 @@ private class FakeObs(
         when (msg.optInt("op", -1)) {
             1 -> {
                 identify = d
+                identifyCount++
                 identifyReceived.complete(Unit)
                 val expected = expectedAuthentication
                 if (expected != null && d.optString("authentication") != expected) {
@@ -115,6 +120,7 @@ private class FakeObs(
                     JSONObject().put("op", 2)
                         .put("d", JSONObject().put("negotiatedRpcVersion", 1)).toString(),
                 )
+                for (m in messagesAfterIdentify) webSocket.send(m)
             }
             6 -> onRequest(webSocket, d)
         }
@@ -122,12 +128,12 @@ private class FakeObs(
 
     private fun respond(
         ws: WebSocket, type: String, id: String, ok: Boolean = true, code: Int = 100,
-        comment: String? = null, data: JSONObject? = null,
+        comment: String? = null, data: JSONObject? = null, includeStatus: Boolean = true,
     ) {
         val status = JSONObject().put("result", ok).put("code", code)
         if (comment != null) status.put("comment", comment)
-        val d = JSONObject()
-            .put("requestType", type).put("requestId", id).put("requestStatus", status)
+        val d = JSONObject().put("requestType", type).put("requestId", id)
+        if (includeStatus) d.put("requestStatus", status)
         if (data != null) d.put("responseData", data)
         ws.send(JSONObject().put("op", 7).put("d", d).toString())
     }
@@ -161,8 +167,10 @@ private class FakeObs(
                 setSceneReceived.complete(Unit)
                 if (holdSetResponse) return
                 val failCode = failSetCode
-                if (failCode != null) {
-                    respond(ws, type, id, ok = false, code = failCode, comment = "Parameter: sceneName")
+                if (omitSetRequestStatus) {
+                    respond(ws, type, id, includeStatus = false)
+                } else if (failCode != null) {
+                    respond(ws, type, id, ok = false, code = failCode, comment = setFailComment ?: "Parameter: sceneName")
                 } else {
                     respond(ws, type, id)
                 }
@@ -392,6 +400,11 @@ class ObsClientTest {
         assertEquals("h:443", ObsClient.hostPortFor("wss://h"))
         assertEquals("[fd00::1]:4455", ObsClient.hostPortFor("ws://[fd00::1]:4455"))
         assertEquals("h:8443", ObsClient.hostPortFor("wss://h:8443/"))
+        assertEquals("h:4455", ObsClient.hostPortFor("ws://user:pass@h"))
+        assertEquals("h:8443", ObsClient.hostPortFor("wss://user:pass@h:8443/"))
+        assertEquals("[fd00::1]:4455", ObsClient.hostPortFor("ws://[fd00::1]"))
+        assertEquals("[fd00::1]:443", ObsClient.hostPortFor("wss://user@[fd00::1]/"))
+        assertEquals("my_host:4456", ObsClient.hostPortFor("ws://user:pass@my_host:4456/"))
     }
 
     @Test
@@ -600,7 +613,10 @@ class ObsClientTest {
         client.connect(startServer(fake), "testpassword")
         awaitConnected(client)
         val loaded = awaitScenes(client) { it.scenes.isNotEmpty() }
-        delay(600)
+        try {
+            withTimeout(600) { client.connection.first { it !is ConnectionState.Connected } }
+            fail("watchdog fired after successful identify")
+        } catch (e: kotlinx.coroutines.TimeoutCancellationException) { /* expected: no failure state arrived */ }
         assertEquals(ConnectionState.Connected, client.connection.value)
         assertEquals(loaded, client.scenes.value)
     }
@@ -641,7 +657,10 @@ class ObsClientTest {
         client.disconnect()
         val requests = fake.sceneListRequests
         client.refresh()
-        delay(300)
+        try {
+            withTimeout(500) { fake.secondSceneListReceived.await() }
+            fail("refresh while disconnected sent a request")
+        } catch (e: kotlinx.coroutines.TimeoutCancellationException) { /* expected: no second GetSceneList arrived */ }
         assertEquals(requests, fake.sceneListRequests)
         assertEquals(ConnectionState.Disconnected, client.connection.value)
     }
@@ -711,5 +730,102 @@ class ObsClientTest {
         val state = awaitScenes(client) { it.scenes == listOf("New B", "New A") }
         assertEquals("New A", state.programScene)
         assertArrayEquals(fake.screenshotBytes, client.screenshot("New A", 640))
+    }
+
+    @Test
+    fun malformedMessagesIgnoredAndMissingRequestStatusFailsRequest() = runBlocking {
+        val fake = FakeObs(
+            omitSetRequestStatus = true,
+            messagesAfterIdentify = listOf("not json {{{", JSONObject().put("op", 5).toString(),
+                JSONObject().put("op", 99).put("d", JSONObject()).toString()),
+        )
+        val client = newClient()
+        client.connect(startServer(fake), "testpassword")
+        awaitConnected(client)
+        awaitScenes(client) { it.scenes.isNotEmpty() }
+        assertEquals(ConnectionState.Connected, client.connection.value)
+        try {
+            client.setProgramScene("Scene A")
+            fail("expected ObsRequestException")
+        } catch (e: ObsRequestException) {
+            assertEquals(-1, e.code)
+            assertEquals("Request failed (-1)", e.message)
+        }
+        client.refresh()
+        withTimeout(5_000) { fake.secondSceneListReceived.await() }
+    }
+
+    @Test
+    fun duplicateHelloSendsIdentifyOnlyOnce() = runBlocking {
+        val fake = FakeObs(sendSecondHello = true)
+        val client = newClient()
+        client.connect(startServer(fake), "testpassword")
+        awaitConnected(client)
+        awaitScenes(client) { it.scenes.isNotEmpty() }
+        client.setProgramScene("Scene A")
+        withTimeout(5_000) { fake.setSceneReceived.await() }
+        assertEquals(1, fake.identifyCount)
+    }
+
+    @Test
+    fun missingOrNonStringSaltOrChallengeIsProtocolErrorNotAuth() = runBlocking {
+        val auths = listOf(JSONObject().put("challenge", "abc="),
+            JSONObject().put("challenge", "abc=").put("salt", 123), JSONObject().put("salt", "abc="))
+        for (auth in auths) {
+            val fake = FakeObs(authenticationOverride = auth)
+            val client = newClient()
+            client.connect(startServer(fake), "testpassword")
+            val failed = awaitFailed(client)
+            assertFalse(failed.authFailed)
+            assertEquals("Server sent invalid authentication data", failed.message)
+            assertNull(fake.identify)
+        }
+    }
+
+    @Test
+    fun oversizeFrameFailsConnection() = runBlocking {
+        val fake = FakeObs(messagesAfterIdentify = listOf("x".repeat(ObsClient.MAX_FRAME_CHARS + 1)))
+        val client = newClient()
+        client.connect(startServer(fake), "testpassword")
+        val failed = awaitFailed(client)
+        assertFalse(failed.authFailed)
+        assertEquals("Server sent a message that is too large", failed.message)
+    }
+
+    @Test
+    fun redirectResponseIsNotFollowed() = runBlocking {
+        val fake = FakeObs()
+        val server = MockWebServer().also { servers += it }
+        server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", "/ws"))
+        server.enqueue(MockResponse().withWebSocketUpgrade(fake))
+        val client = newClient()
+        client.connect(server.url("/").toString().replaceFirst("http://", "ws://"), "testpassword")
+        val failed = awaitFailed(client)
+        assertFalse(failed.authFailed)
+        assertNull(fake.socket)
+        assertNull(fake.identify)
+    }
+
+    @Test
+    fun duplicateSceneNamesAreDeduplicated() = runBlocking {
+        val fake = FakeObs(scenes = listOf("A" to 0, "B" to 1, "A" to 2), programScene = "A")
+        val client = newClient()
+        client.connect(startServer(fake), "testpassword")
+        val state = awaitScenes(client) { it.scenes == listOf("A", "B") }
+        assertEquals("A", state.programScene)
+    }
+
+    @Test
+    fun serverCommentIsSingleLineAndTruncated() = runBlocking {
+        val fake = FakeObs(failSetCode = 600, setFailComment = "first line\nsecond\t" + "y".repeat(300))
+        val client = newClient()
+        client.connect(startServer(fake), "testpassword")
+        awaitConnected(client)
+        try {
+            client.setProgramScene("Scene A")
+            fail("expected ObsRequestException")
+        } catch (e: ObsRequestException) {
+            assertTrue(e.message!!.length == 200 && !e.message!!.contains("\n") && e.message!!.startsWith("first line second y"))
+        }
     }
 }
