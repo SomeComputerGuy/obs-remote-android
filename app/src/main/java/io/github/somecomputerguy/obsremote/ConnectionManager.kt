@@ -17,9 +17,13 @@ internal fun retryStillValid(capturedGen: Int, generation: Int, captured: Connec
     capturedGen == generation && captured != null && captured == current
 internal fun savedCredentialsFailed(conn: ConnectionState, draft: ConnectionSettings?, saved: ConnectionSettings?): Boolean =
     saved != null && (conn as? ConnectionState.Failed)?.authFailed == true && (draft == null || draft == saved)
+internal const val UNKNOWN_HOST = "unknown host"
 internal fun hostOfUrl(url: String): String {
-    val uri = runCatching { URI(url) }.getOrNull()
-    return uri?.host?.takeIf { it.isNotEmpty() } ?: uri?.authority?.takeIf { it.isNotEmpty() } ?: url
+    val uri = runCatching { URI(url) }.getOrNull() ?: return UNKNOWN_HOST
+    val host = uri.host?.takeIf { it.isNotEmpty() } ?: return UNKNOWN_HOST
+    val displayHost = if (':' in host && !host.startsWith("[")) "[$host]" else host
+    val defaultPort = if (uri.scheme.equals("wss", ignoreCase = true)) 443 else if (uri.scheme.equals("ws", ignoreCase = true)) 4455 else -1
+    return if (uri.port > 0 && uri.port != defaultPort) "$displayHost:${uri.port}" else displayHost
 }
 internal fun notificationSceneText(name: String): String {
     val flat = name.replace(Regex("[\\s\\p{C}]+"), " ").trim()

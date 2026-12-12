@@ -33,9 +33,18 @@ class ConnectionManagerLogicTest {
     }
     @Test fun hostExtraction() {
         assertEquals("192.168.1.10", hostOfUrl("ws://192.168.1.10:4455"))
+        assertEquals("192.168.1.10:8080", hostOfUrl("ws://192.168.1.10:8080"))
         assertEquals("obs.local", hostOfUrl("wss://obs.local"))
-        assertEquals(":4455", hostOfUrl("ws://:4455"))
-        assertEquals("plain", hostOfUrl("plain"))
+        assertEquals("obs.local", hostOfUrl("wss://obs.local:443"))
+        assertEquals("obs.example.com", hostOfUrl("ws://obs.example.com:4455/path?token=abc#frag"))
+        assertEquals("[fd00::1]", hostOfUrl("ws://[fd00::1]:4455"))
+        assertEquals("[fd00::1]:8080", hostOfUrl("ws://[fd00::1]:8080"))
+    }
+    @Test fun hostExtractionNeverLeaksUserinfoOrRawInput() {
+        val shown = hostOfUrl("ws://user:secret@obs.example.com:8080")
+        assertEquals("obs.example.com:8080", shown); assertFalse(shown.contains("secret")); assertFalse(shown.contains("user"))
+        assertEquals("unknown host", hostOfUrl("ws://:4455")); assertEquals("unknown host", hostOfUrl("plain"))
+        assertEquals("unknown host", hostOfUrl("ws://exa mple.com")); assertEquals("unknown host", hostOfUrl(""))
     }
     @Test fun retryStillValidRejectsAbandonedDraft() {
         val draft = ConnectionSettings("ws://b:4455", "pw")

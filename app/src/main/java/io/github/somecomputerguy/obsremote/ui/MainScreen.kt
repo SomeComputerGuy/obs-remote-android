@@ -39,9 +39,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.somecomputerguy.obsremote.R
+import io.github.somecomputerguy.obsremote.hostOfUrl
 import io.github.somecomputerguy.obsremote.obs.ConnectionState
 import kotlinx.coroutines.flow.StateFlow
-import java.net.URI
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -53,7 +53,7 @@ fun MainScreen(viewModel: AppViewModel) {
     val shouldBeConnected by viewModel.shouldBeConnected.collectAsStateWithLifecycle()
     val scenesLoaded by viewModel.scenesLoaded.collectAsStateWithLifecycle()
     val previewStale by viewModel.previewStale.collectAsStateWithLifecycle()
-    val host = (draft ?: saved)?.url?.let(::hostOf)
+    val host = (draft ?: saved)?.url?.let(::hostOfUrl)
     val statusText = when (val conn = connection) {
         is ConnectionState.Connecting -> stringResource(R.string.status_connecting)
         is ConnectionState.Connected ->
@@ -225,10 +225,3 @@ private fun SceneGrid(scenes: List<String>, programScene: String?, enabled: Bool
 
 internal fun cantConnectText(message: String, prefix: String = "Can't connect"): String =
     if (message.startsWith(prefix)) message else "$prefix: $message"
-
-private fun hostOf(url: String): String {
-    val uri = runCatching { URI(url) }.getOrNull()
-    return uri?.host?.takeIf { it.isNotEmpty() }
-        ?: uri?.authority?.takeIf { it.isNotEmpty() }
-        ?: url
-}
