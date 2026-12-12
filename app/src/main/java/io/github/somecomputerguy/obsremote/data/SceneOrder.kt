@@ -2,9 +2,11 @@ package io.github.somecomputerguy.obsremote.data
 
 import java.util.Base64
 
-internal fun mergeSceneOrder(savedOrder: List<String>, obsScenes: List<String>): List<String> =
-    savedOrder.filter { it in obsScenes.toSet() }.distinct() +
-        obsScenes.filter { it !in savedOrder.toSet() }
+internal fun mergeSceneOrder(savedOrder: List<String>, obsScenes: List<String>): List<String> {
+    val obsSet = obsScenes.toSet()
+    val savedSet = savedOrder.toSet()
+    return savedOrder.filter { it in obsSet }.distinct() + obsScenes.filter { it !in savedSet }
+}
 
 internal fun encodeSceneOrder(order: List<String>): String =
     order.joinToString("\n") { Base64.getEncoder().encodeToString(it.toByteArray(Charsets.UTF_8)) }

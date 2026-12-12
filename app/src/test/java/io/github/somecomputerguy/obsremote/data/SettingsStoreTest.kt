@@ -231,6 +231,29 @@ class SettingsStoreTest {
         prefs.map["url"] = "ws://h:4455"; prefs.map["pw_iv"] = "iv"; assertEquals(ConnectionSettings("ws://h:4455", "", true), store(prefs).load())
         val prefs2 = FakePrefs(); val store2 = store(prefs2); assertTrue(store2.save(ConnectionSettings("ws://h:4455", "pw"))); prefs2.map["pw_ct"] = "AAAA"; assertEquals(ConnectionSettings("ws://h:4455", "", true), store2.load())
     }
+    @Test fun unreadableRollbackDoesNotPairAuthoritativeUrlWithDraftPassword() {
+        val prefs = FakePrefs(); val cipher = FakeCipher(); val store = store(prefs, cipher)
+        assertTrue(store.save(ConnectionSettings("ws://a:4455", "pw-a")))
+        prefs.map["pw_ct"] = "AAAA"
+        val authoritative = store.load(); assertEquals(ConnectionSettings("ws://a:4455", "", true), authoritative)
+        assertTrue(store.save(ConnectionSettings("ws://b:4455", "pw-b")))
+        assertTrue(store.save(authoritative!!))
+        assertEquals(ConnectionSettings("ws://a:4455", ""), store.load())
+        assertFalse(prefs.map.containsKey("pw_iv")); assertFalse(prefs.map.containsKey("pw_ct")); assertFalse(prefs.map.containsKey("pw_alias"))
+        assertTrue("obsr_password" in cipher.deleted)
+        val prefs2 = FakePrefs(); val store2 = store(prefs2)
+        assertTrue(store2.save(ConnectionSettings("ws://b:4455", "")))
+        assertTrue(store2.save(ConnectionSettings("ws://a:4455", "", true)))
+        assertEquals(ConnectionSettings("ws://a:4455", ""), store2.load())
+    }
+    @Test fun unreadableEmptySaveFailureRestoresCompletePreviousRecord() {
+        val prefs = FakePrefs(); val cipher = FakeCipher(); val store = store(prefs, cipher)
+        val draft = ConnectionSettings("ws://b:4455", "pw-b"); assertTrue(store.save(draft))
+        val authoritative = ConnectionSettings("ws://a:4455", "", true)
+        prefs.commits += listOf(false, true); assertFalse(store.save(authoritative)); assertEquals(draft, store.load())
+        cipher.deleteFailures["obsr_password"] = 99
+        assertFalse(store.save(authoritative)); assertEquals(draft, store.load())
+    }
     @Test fun clearWithNonStringUrlSucceedsAndRemovesCredentials() {
         val prefs = FakePrefs(); val cipher = FakeCipher(); val store = store(prefs, cipher)
         assertTrue(store.save(ConnectionSettings("ws://h:4455", "pw")))

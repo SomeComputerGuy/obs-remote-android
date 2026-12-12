@@ -25,6 +25,11 @@ class SceneOrderTest {
         assertEquals(emptyList<String>(), mergeSceneOrder(listOf("A", "B"), emptyList()))
         assertEquals(emptyList<String>(), mergeSceneOrder(emptyList(), emptyList()))
     }
+    @Test fun mergeKeepsObsDuplicatesAndHandlesLargeLists() {
+        assertEquals(listOf("A", "B", "B"), mergeSceneOrder(listOf("A"), listOf("A", "B", "B")))
+        val obs = (1..2000).map { "S$it" }
+        assertEquals(listOf("S2000", "S1") + (2..1999).map { "S$it" }, mergeSceneOrder(listOf("S2000", "S1", "Gone"), obs))
+    }
     @Test fun codecRoundTripsTrickyNames() {
         val names = listOf("plain", "with spaces", "colon: inside", "line\nbreak", "日本語シーン", "emoji 🎬🔴", "mix: a\nb 🎬", " trailing ", "tab\tname")
         assertEquals(names, decodeSceneOrder(encodeSceneOrder(names)))
