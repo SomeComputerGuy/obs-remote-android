@@ -246,8 +246,9 @@ private fun NetworkSection(obsUrl: String?) {
             if (name != null) { ssid = name; netMessage = null } else { ssid = null; netMessage = nameUnavailable }
         }
     }
-    val locationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) revealName() else { ssid = null; netMessage = locationDenied }
+    // Android 12+ ignores a FINE-only request; ask for both. Only precise (FINE) location reveals the SSID.
+    val locationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+        if (result[Manifest.permission.ACCESS_FINE_LOCATION] == true) revealName() else { ssid = null; netMessage = locationDenied }
     }
     val phoneLine = when (phone.type) {
         PhoneConnectionType.WIFI -> phone.ipv4?.let { stringResource(R.string.net_this_phone_wifi_ip, it) } ?: stringResource(R.string.net_this_phone_wifi)
@@ -286,7 +287,7 @@ private fun NetworkSection(obsUrl: String?) {
                 val granted = androidx.core.content.ContextCompat.checkSelfPermission(
                     context, Manifest.permission.ACCESS_FINE_LOCATION,
                 ) == PackageManager.PERMISSION_GRANTED
-                if (granted) revealName() else locationLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+                if (granted) revealName() else locationLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
             },
             modifier = Modifier.fillMaxWidth().padding(top = 8.dp).heightIn(min = 48.dp),
         ) { Text(stringResource(R.string.net_show_name)) }
