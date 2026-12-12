@@ -95,29 +95,50 @@ class ConnectionManager private constructor(context: Context) {
     private var retryAttempt = 0
     private var promoteSaveFailedNotified = false
     private var forgottenBeforeLoad = false
+    // Accessed only under connectLock; bumped on optimistic order writes so a stale collector
+    // read (or a stale write-failure resync) cannot overwrite a newer in-memory order.
+    private var orderWriteSeq = 0
     init {
         scope.launch(storeDispatcher) {
             val loaded = try { store.load() } catch (e: Exception) { emitEvent("Couldn't read the saved connection settings. Enter the server again."); null }
             val hold = try { store.loadHoldMode() } catch (e: Exception) { true }
-            synchronized(connectLock) { if (!forgottenBeforeLoad && _saved.value == null) _saved.value = loaded; _settingsLoaded.value = true; _holdMode.value = hold }
+            val (initOrder, initHas) = if (loaded != null) {
+                try { store.sceneOrder(loaded.url) to store.hasSceneOrder(loaded.url) } catch (e: Exception) { emptyList<String>() to false }
+            } else emptyList<String>() to false
+            synchronized(connectLock) {
+                val applied = !forgottenBeforeLoad && _saved.value == null
+                if (applied) _saved.value = loaded
+                if (applied && loaded != null) { _storedOrder.value = initOrder; _hasCustomOrder.value = initHas }
+                _settingsLoaded.value = true; _holdMode.value = hold
+            }
         }
         // Reload the per-server scene order whenever the target (draft ?: saved) changes.
         // The collect is sequential and the read runs on storeDispatcher; before publishing we
-        // re-check under connectLock that the captured url is still the current target's, so a
-        // slow/stale load for an old target cannot overwrite a newer target's order.
+        // re-check under connectLock that the captured url is still the current target's and
+        // that no optimistic order write landed during the read (orderWriteSeq), so a
+        // slow/stale load cannot overwrite a newer target's or a just-dragged order.
         scope.launch {
-            combine(_saved, _draft) { saved, draft -> (draft ?: saved)?.url }.collect { url ->
+            var previousUrl: String? = null
+            combine(_saved, _draft) { saved, draft -> (draft ?: saved)?.url }.distinctUntilChanged().collect { url ->
                 if (url == null) {
                     synchronized(connectLock) {
                         if ((_draft.value ?: _saved.value) == null) { _storedOrder.value = emptyList(); _hasCustomOrder.value = false }
                     }
+                    previousUrl = null
                     return@collect
                 }
+                if (previousUrl != null && previousUrl != url) {
+                    synchronized(connectLock) {
+                        if ((_draft.value ?: _saved.value)?.url == url) { _storedOrder.value = emptyList(); _hasCustomOrder.value = false }
+                    }
+                }
+                previousUrl = url
+                val capturedSeq = synchronized(connectLock) { orderWriteSeq }
                 val (order, has) = withContext(storeDispatcher) {
                     try { store.sceneOrder(url) to store.hasSceneOrder(url) } catch (e: Exception) { emptyList<String>() to false }
                 }
                 synchronized(connectLock) {
-                    if ((_draft.value ?: _saved.value)?.url == url) { _storedOrder.value = order; _hasCustomOrder.value = has }
+                    if (orderWriteSeq == capturedSeq && (_draft.value ?: _saved.value)?.url == url) { _storedOrder.value = order; _hasCustomOrder.value = has }
                 }
             }
         }
@@ -297,6 +318,8 @@ class ConnectionManager private constructor(context: Context) {
                 Triple(s, d, connectGeneration)
             }
             disconnectClient(t.third)
+            val draftUrl = t.second?.url
+            if (draftUrl != null && draftUrl != t.first?.url) store.clearSceneOrder(draftUrl)
             cleared = store.clear()
             t
         }
@@ -315,16 +338,55 @@ class ConnectionManager private constructor(context: Context) {
         }
         return scope.launch { }
     }
-    fun setHoldMode(enabled: Boolean) { _holdMode.value = enabled; storeIo { store.saveHoldMode(enabled) } }
-    fun onSceneOrderChanged(ordered: List<String>) {
-        val url = synchronized(connectLock) { currentTarget()?.url } ?: return
-        _storedOrder.value = ordered; _hasCustomOrder.value = ordered.isNotEmpty()
-        storeIo { store.saveSceneOrder(url, ordered) }
+    fun setHoldMode(enabled: Boolean) {
+        _holdMode.value = enabled
+        storeIo {
+            synchronized(storeWriteLock) {
+                if (!store.saveHoldMode(enabled)) {
+                    val restored = store.loadHoldMode()
+                    if (_holdMode.value == enabled) _holdMode.value = restored
+                }
+            }
+        }
     }
-    fun resetSceneOrder() {
-        val url = currentTarget()?.url ?: return
-        _storedOrder.value = emptyList(); _hasCustomOrder.value = false
-        storeIo { store.clearSceneOrder(url) }
+    fun onSceneOrderChanged(ordered: List<String>) {
+        val (url, seq) = synchronized(connectLock) {
+            val targetUrl = currentTarget()?.url ?: return
+            if (socketTarget?.url != targetUrl) return
+            _storedOrder.value = ordered; _hasCustomOrder.value = ordered.isNotEmpty()
+            orderWriteSeq++
+            targetUrl to orderWriteSeq
+        }
+        storeIo {
+            synchronized(storeWriteLock) {
+                if (!store.saveSceneOrder(url, ordered)) {
+                    val (order, has) = try { store.sceneOrder(url) to store.hasSceneOrder(url) } catch (e: Exception) { emptyList<String>() to false }
+                    synchronized(connectLock) {
+                        if (orderWriteSeq == seq && currentTarget()?.url == url) { _storedOrder.value = order; _hasCustomOrder.value = has }
+                    }
+                }
+            }
+        }
+    }
+    fun resetSceneOrder(url: String? = null) {
+        val (targetUrl, seq) = synchronized(connectLock) {
+            val effective = url ?: currentTarget()?.url ?: return
+            if (effective == currentTarget()?.url) {
+                _storedOrder.value = emptyList(); _hasCustomOrder.value = false
+                orderWriteSeq++
+            }
+            effective to orderWriteSeq
+        }
+        storeIo {
+            synchronized(storeWriteLock) {
+                if (!store.clearSceneOrder(targetUrl)) {
+                    val (order, has) = try { store.sceneOrder(targetUrl) to store.hasSceneOrder(targetUrl) } catch (e: Exception) { emptyList<String>() to false }
+                    synchronized(connectLock) {
+                        if (orderWriteSeq == seq && currentTarget()?.url == targetUrl) { _storedOrder.value = order; _hasCustomOrder.value = has }
+                    }
+                }
+            }
+        }
     }
     suspend fun setProgramScene(name: String) = client.setProgramScene(name)
     suspend fun screenshot(sourceName: String, width: Int): ByteArray? = client.screenshot(sourceName, width)

@@ -82,15 +82,15 @@ class SettingsStoreTest {
         assertFalse(store.hasSceneOrder("ws://h:4455"))
         assertTrue(store.saveSceneOrder("ws://h:4455", listOf("A")))
         assertTrue(store.hasSceneOrder("ws://h:4455"))
-        prefs.map["scene_order:ws://h:4455"] = "!!!corrupt!!!"
+        prefs.map["scene_order:ws://h"] = "!!!corrupt!!!"
         assertTrue(store.hasSceneOrder("ws://h:4455")); assertEquals(emptyList<String>(), store.sceneOrder("ws://h:4455"))
-        prefs.map["scene_order:ws://h:4455"] = ""; assertTrue(store.hasSceneOrder("ws://h:4455"))
+        prefs.map["scene_order:ws://h"] = ""; assertTrue(store.hasSceneOrder("ws://h:4455"))
     }
     @Test fun saveSceneOrderEmptyRemovesKeyAndClearSceneOrderOnlyThatServer() {
         val prefs = FakePrefs(); val store = store(prefs)
         assertTrue(store.saveSceneOrder("ws://h:4455", listOf("A"))); assertTrue(store.saveSceneOrder("ws://other:4455", listOf("Z")))
         assertTrue(store.saveSceneOrder("ws://h:4455", emptyList()))
-        assertFalse(store.hasSceneOrder("ws://h:4455")); assertFalse(prefs.map.containsKey("scene_order:ws://h:4455"))
+        assertFalse(store.hasSceneOrder("ws://h:4455")); assertFalse(prefs.map.containsKey("scene_order:ws://h"))
         assertEquals(listOf("Z"), store.sceneOrder("ws://other:4455"))
         assertTrue(store.saveSceneOrder("ws://h:4455", listOf("A", "B")))
         assertTrue(store.clearSceneOrder("ws://h:4455"))
@@ -121,7 +121,7 @@ class SettingsStoreTest {
         prefs.map["hold_mode_enabled"] = 1; assertTrue(store.loadHoldMode())
     }
     @Test fun sceneOrderToleratesNonStringStoredValue() {
-        val prefs = FakePrefs(); val store = store(prefs); prefs.map["scene_order:ws://h:4455"] = 42
+        val prefs = FakePrefs(); val store = store(prefs); prefs.map["scene_order:ws://h"] = 42
         assertEquals(emptyList<String>(), store.sceneOrder("ws://h:4455")); assertFalse(store.hasSceneOrder("ws://h:4455"))
     }
     @Test fun saveRotatesAliasWhenCurrentKeyIsBad() {

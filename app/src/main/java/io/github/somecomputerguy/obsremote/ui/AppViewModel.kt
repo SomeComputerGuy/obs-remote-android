@@ -418,7 +418,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setHoldMode(enabled: Boolean) = manager.setHoldMode(enabled)
-    fun resetSceneOrder() = manager.resetSceneOrder()
+    fun resetSceneOrder(url: String? = null) = manager.resetSceneOrder(url)
     fun onSceneOrderChanged(ordered: List<String>) = manager.onSceneOrderChanged(ordered)
 
     private fun string(resId: Int): String = getApplication<Application>().getString(resId)

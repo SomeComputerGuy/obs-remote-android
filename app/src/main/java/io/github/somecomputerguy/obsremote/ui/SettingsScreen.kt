@@ -69,6 +69,7 @@ fun SettingsScreen(viewModel: AppViewModel) {
     var addressError by rememberSaveable(settingsVisit) { mutableStateOf<String?>(null) }
     var showResetServerConfirm by rememberSaveable { mutableStateOf(false) }
     var showResetOrderConfirm by rememberSaveable { mutableStateOf(false) }
+    var resetTargetUrl by rememberSaveable { mutableStateOf<String?>(null) }
     val scan = remember { QrScanUiState() }
     val passwordFocus = remember { FocusRequester() }
     val addressBringIntoView = remember { BringIntoViewRequester() }
@@ -153,7 +154,7 @@ fun SettingsScreen(viewModel: AppViewModel) {
             modifier = Modifier.padding(top = 4.dp),
         )
         OutlinedButton(
-            onClick = { showResetOrderConfirm = true },
+            onClick = { resetTargetUrl = (draft ?: saved)?.url; showResetOrderConfirm = true },
             enabled = hasCustomOrder,
             modifier = Modifier.fillMaxWidth().padding(top = 12.dp).heightIn(min = 48.dp),
         ) { Text(stringResource(R.string.reset_scene_order)) }
@@ -187,7 +188,7 @@ fun SettingsScreen(viewModel: AppViewModel) {
             text = { Text(stringResource(R.string.reset_scene_order_confirm_message)) },
             confirmButton = {
                 TextButton(onClick = {
-                    showResetOrderConfirm = false; viewModel.resetSceneOrder()
+                    showResetOrderConfirm = false; viewModel.resetSceneOrder(resetTargetUrl)
                 }) {
                     Text(stringResource(R.string.reset_scene_order))
                 }

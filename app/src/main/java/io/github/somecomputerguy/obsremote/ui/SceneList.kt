@@ -22,6 +22,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -84,6 +85,12 @@ fun SceneList(
     val heights = remember { mutableStateMapOf<String, Int>() }
     var draggingName by remember { mutableStateOf<String?>(null) }
     var draggingDy by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(scenes) {
+        if (draggingName != null && draggingName !in scenes) {
+            draggingName = null
+            draggingDy = 0f
+        }
+    }
     val listState = rememberLazyListState()
 
     LazyColumn(state = listState, modifier = modifier) {
@@ -92,6 +99,7 @@ fun SceneList(
             val isDragging = draggingName == name
             val liveText = stringResource(R.string.live)
             val holdHint = stringResource(R.string.scene_hold_hint)
+            val notConnectedText = stringResource(R.string.not_connected)
             val switchLabel = stringResource(R.string.scene_switch_action)
             val moveUpLabel = stringResource(R.string.scene_move_up)
             val moveDownLabel = stringResource(R.string.scene_move_down)
@@ -133,12 +141,10 @@ fun SceneList(
                 }
             }
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
+            Box(
                 modifier = Modifier
-                    .animateItem()
+                    .then(if (isDragging) Modifier else Modifier.animateItem())
                     .fillMaxWidth()
-                    .heightIn(min = 56.dp)
                     .background(
                         if (isProgram) MaterialTheme.colorScheme.primaryContainer
                         else MaterialTheme.colorScheme.surface,
@@ -147,197 +153,208 @@ fun SceneList(
                     .zIndex(if (isDragging) 1f else 0f)
                     .graphicsLayer { translationY = if (isDragging) draggingDy else 0f },
             ) {
-                Box(
-                    Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .pointerInput(name, enabled, isProgram) {
-                            if (!enabled || isProgram) return@pointerInput
-                            val slopLimit = viewConfiguration.touchSlop * 2f
-                            awaitEachGesture {
-                                val down = awaitPointerEvent().changes.firstOrNull()
-                                    ?: return@awaitEachGesture
-                                val startMs = down.uptimeMillis
-                                val startPos = down.position
-                                var committed = false
+                if (holdProgress > 0f && !isProgram) {
+                    Box(
+                        Modifier
+                            .matchParentSize()
+                            .fillMaxWidth(holdProgress)
+                            .fillMaxHeight()
+                            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)),
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 56.dp),
+                ) {
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .pointerInput(name, enabled, isProgram) {
+                                if (!enabled || isProgram) return@pointerInput
+                                val slopLimit = viewConfiguration.touchSlop
+                                awaitEachGesture {
+                                    val down = awaitPointerEvent().changes.firstOrNull()
+                                        ?: return@awaitEachGesture
+                                    val startMs = down.uptimeMillis
+                                    val startPos = down.position
+                                    var committed = false
 
-                                fun commit() {
-                                    holdProgress = 1f
-                                    committed = true
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    latestOnSceneClick(name)
-                                }
+                                    fun commit() {
+                                        holdProgress = 1f
+                                        committed = true
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        latestOnSceneClick(name)
+                                    }
 
-                                try {
-                                    while (true) {
-                                        if (committed) {
-                                            val event = awaitPointerEvent()
+                                    try {
+                                        while (true) {
+                                            if (committed) {
+                                                val event = awaitPointerEvent()
+                                                val change = event.changes.firstOrNull { it.id == down.id }
+                                                    ?: event.changes.firstOrNull()
+                                                if (change == null || !change.pressed) break
+                                                continue
+                                            }
+                                            if (listState.isScrollInProgress) break
+                                            val elapsedBeforeWait =
+                                                (SystemClock.uptimeMillis() - startMs).coerceAtLeast(0L)
+                                            val remaining = HOLD_MS - elapsedBeforeWait
+                                            if (remaining <= 0L) {
+                                                commit()
+                                                continue
+                                            }
+                                            val event = withTimeoutOrNull(minOf(remaining, HOLD_TICK_MS)) {
+                                                awaitPointerEvent()
+                                            }
+                                            if (event == null) {
+                                                if (listState.isScrollInProgress) break
+                                                val elapsed = SystemClock.uptimeMillis() - startMs
+                                                if (elapsed >= HOLD_MS) {
+                                                    commit()
+                                                } else {
+                                                    holdProgress =
+                                                        (elapsed.toFloat() / HOLD_MS).coerceIn(0f, 1f)
+                                                }
+                                                continue
+                                            }
                                             val change = event.changes.firstOrNull { it.id == down.id }
                                                 ?: event.changes.firstOrNull()
-                                            if (change == null || !change.pressed) break
-                                            continue
-                                        }
-                                        val elapsedBeforeWait =
-                                            (SystemClock.uptimeMillis() - startMs).coerceAtLeast(0L)
-                                        val remaining = HOLD_MS - elapsedBeforeWait
-                                        if (remaining <= 0L) {
-                                            commit()
-                                            continue
-                                        }
-                                        val event = withTimeoutOrNull(minOf(remaining, HOLD_TICK_MS)) {
-                                            awaitPointerEvent()
-                                        }
-                                        if (event == null) {
-                                            val elapsed = SystemClock.uptimeMillis() - startMs
+                                                ?: break
+                                            if (event.changes.any { it.id != down.id && it.pressed }) break
+                                            val elapsed = change.uptimeMillis - startMs
+                                            if (!change.pressed) {
+                                                if (elapsed >= HOLD_MS && !listState.isScrollInProgress) commit()
+                                                break
+                                            }
+                                            if ((change.position - startPos).getDistance() > slopLimit) break
                                             if (elapsed >= HOLD_MS) {
+                                                if (listState.isScrollInProgress) break
                                                 commit()
                                             } else {
-                                                holdProgress =
-                                                    (elapsed.toFloat() / HOLD_MS).coerceIn(0f, 1f)
+                                                holdProgress = (elapsed.toFloat() / HOLD_MS).coerceIn(0f, 1f)
                                             }
-                                            continue
                                         }
-                                        val change = event.changes.firstOrNull { it.id == down.id }
-                                            ?: event.changes.firstOrNull()
-                                            ?: break
-                                        val elapsed = change.uptimeMillis - startMs
-                                        if (!change.pressed) {
-                                            if (elapsed >= HOLD_MS) commit()
-                                            break
-                                        }
-                                        if ((change.position - startPos).getDistance() > slopLimit) break
-                                        if (elapsed >= HOLD_MS) {
-                                            commit()
-                                        } else {
-                                            holdProgress = (elapsed.toFloat() / HOLD_MS).coerceIn(0f, 1f)
-                                        }
+                                    } finally {
+                                        holdProgress = 0f
                                     }
-                                } finally {
-                                    holdProgress = 0f
                                 }
                             }
-                        }
-                        .semantics(mergeDescendants = true) {
-                            contentDescription = name
-                            if (isProgram) {
-                                selected = true
-                                stateDescription = liveText
-                                customActions = accessibilityActions
-                            } else {
-                                stateDescription = holdHint
-                                customActions = accessibilityActions
-                            }
-                        },
-                ) {
-                    if (holdProgress > 0f && !isProgram) {
-                        Box(
-                            Modifier
-                                .align(Alignment.CenterStart)
-                                .fillMaxWidth(holdProgress)
-                                .fillMaxHeight()
-                                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)),
-                        )
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                            .semantics(mergeDescendants = true) {
+                                contentDescription = name
+                                if (isProgram) {
+                                    selected = true
+                                    stateDescription = liveText
+                                    customActions = accessibilityActions
+                                } else {
+                                    stateDescription = if (enabled) holdHint else notConnectedText
+                                    customActions = accessibilityActions
+                                }
+                            },
                     ) {
-                        if (isProgram) {
-                            Icon(
-                                Icons.Default.Check,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.size(18.dp),
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                        ) {
+                            if (isProgram) {
+                                Icon(
+                                    Icons.Default.Check,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            } else {
+                                Box(Modifier.size(18.dp))
+                            }
+                            Text(
+                                name,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = if (isProgram) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else if (enabled) {
+                                    MaterialTheme.colorScheme.onSurface
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
                             )
-                        } else {
-                            Box(Modifier.size(18.dp))
+                            if (isProgram) {
+                                Text(
+                                    liveText,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                )
+                            }
                         }
-                        Text(
-                            name,
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = if (isProgram) {
+                    }
+                    Box(
+                        Modifier
+                            .width(48.dp)
+                            .fillMaxHeight()
+                            .pointerInput(name) {
+                                detectDragGestures(
+                                    onDragStart = {
+                                        draggingName = name
+                                        draggingDy = 0f
+                                    },
+                                    onDragEnd = {
+                                        draggingName = null
+                                        draggingDy = 0f
+                                    },
+                                    onDragCancel = {
+                                        draggingName = null
+                                        draggingDy = 0f
+                                    },
+                                    onDrag = { change, dragAmount ->
+                                        change.consume()
+                                        val current = scenesState
+                                        if (current.indexOf(name) < 0) {
+                                            draggingName = null
+                                            draggingDy = 0f
+                                        } else {
+                                            val rowHeight = heights[name]?.toFloat() ?: 0f
+                                            var working = current
+                                            var accumulated = draggingDy + dragAmount.y
+                                            if (rowHeight > 0f) {
+                                                val half = rowHeight / 2f
+                                                while (accumulated >= half) {
+                                                    val currentIndex = working.indexOf(name)
+                                                    if (currentIndex < 0 || currentIndex >= working.lastIndex) break
+                                                    working = moveScene(working, currentIndex, currentIndex + 1)
+                                                    latestOnOrderChanged(working)
+                                                    accumulated -= rowHeight
+                                                }
+                                                while (accumulated <= -half) {
+                                                    val currentIndex = working.indexOf(name)
+                                                    if (currentIndex <= 0) break
+                                                    working = moveScene(working, currentIndex, currentIndex - 1)
+                                                    latestOnOrderChanged(working)
+                                                    accumulated += rowHeight
+                                                }
+                                            }
+                                            draggingDy = accumulated
+                                        }
+                                    },
+                                )
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Default.Menu,
+                            contentDescription = reorderCd,
+                            tint = if (isProgram) {
                                 MaterialTheme.colorScheme.onPrimaryContainer
-                            } else if (enabled) {
-                                MaterialTheme.colorScheme.onSurface
                             } else {
                                 MaterialTheme.colorScheme.onSurfaceVariant
                             },
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
                         )
-                        if (isProgram) {
-                            Text(
-                                liveText,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            )
-                        }
                     }
-                }
-                Box(
-                    Modifier
-                        .width(48.dp)
-                        .fillMaxHeight()
-                        .pointerInput(name) {
-                            detectDragGestures(
-                                onDragStart = {
-                                    draggingName = name
-                                    draggingDy = 0f
-                                },
-                                onDragEnd = {
-                                    draggingName = null
-                                    draggingDy = 0f
-                                },
-                                onDragCancel = {
-                                    draggingName = null
-                                    draggingDy = 0f
-                                },
-                                onDrag = { change, dragAmount ->
-                                    change.consume()
-                                    val current = scenesState
-                                    if (current.indexOf(name) < 0) {
-                                        draggingName = null
-                                        draggingDy = 0f
-                                    } else {
-                                        val rowHeight = heights[name]?.toFloat() ?: 0f
-                                        var working = current
-                                        var accumulated = draggingDy + dragAmount.y
-                                        if (rowHeight > 0f) {
-                                            val half = rowHeight / 2f
-                                            while (accumulated >= half) {
-                                                val currentIndex = working.indexOf(name)
-                                                if (currentIndex < 0 || currentIndex >= working.lastIndex) break
-                                                working = moveScene(working, currentIndex, currentIndex + 1)
-                                                latestOnOrderChanged(working)
-                                                accumulated -= rowHeight
-                                            }
-                                            while (accumulated <= -half) {
-                                                val currentIndex = working.indexOf(name)
-                                                if (currentIndex <= 0) break
-                                                working = moveScene(working, currentIndex, currentIndex - 1)
-                                                latestOnOrderChanged(working)
-                                                accumulated += rowHeight
-                                            }
-                                        }
-                                        draggingDy = accumulated
-                                    }
-                                },
-                            )
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        Icons.Default.Menu,
-                        contentDescription = reorderCd,
-                        tint = if (isProgram) {
-                            MaterialTheme.colorScheme.onPrimaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                    )
                 }
             }
         }

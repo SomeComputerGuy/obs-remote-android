@@ -40,14 +40,25 @@ class SceneOrderTest {
         assertEquals(listOf("A"), decodeSceneOrder("QQ==\n"))
     }
     @Test fun normalizeServerKeyAndSceneOrderKey() {
-        assertEquals("ws://192.168.1.10:4455", normalizeServerKey("192.168.1.10:4455"))
+        assertEquals("ws://192.168.1.10", normalizeServerKey("192.168.1.10:4455"))
+        assertEquals("ws://192.168.1.10", normalizeServerKey("ws://192.168.1.10:4455"))
+        assertEquals("ws://192.168.1.10", normalizeServerKey("192.168.1.10"))
         assertEquals(normalizeServerKey("192.168.1.10:4455"), normalizeServerKey("ws://192.168.1.10:4455"))
+        assertEquals("ws://192.168.1.10", normalizeServerKey("ws://192.168.1.10:4455/"))
         assertEquals("wss://example.com", normalizeServerKey("wss://example.com"))
-        assertEquals("wss://example.com:443", normalizeServerKey("wss://example.com:443"))
+        assertEquals("wss://example.com", normalizeServerKey("wss://example.com:443"))
+        assertEquals(normalizeServerKey("wss://example.com"), normalizeServerKey("wss://example.com:443"))
+        assertEquals(normalizeServerKey("wss://example.com"), normalizeServerKey("wss://example.com:443/"))
+        assertEquals("wss://example.com", normalizeServerKey("wss://example.com/"))
         assertEquals(normalizeServerKey("wss://example.com"), normalizeServerKey(normalizeServerKey("wss://example.com")))
         assertEquals(normalizeServerKey("wss://example.com:443"), normalizeServerKey(normalizeServerKey("wss://example.com:443")))
-        assertEquals("scene_order:ws://192.168.1.10:4455", sceneOrderKey("192.168.1.10:4455"))
+        assertEquals("ws://192.168.1.10:1234", normalizeServerKey("ws://192.168.1.10:1234"))
+        assertEquals("ws://192.168.1.10:1234", normalizeServerKey("ws://192.168.1.10:1234/"))
+        assertEquals("ws://192.168.1.10:1234/foo", normalizeServerKey("ws://192.168.1.10:1234/foo"))
+        assertEquals("scene_order:ws://192.168.1.10", sceneOrderKey("192.168.1.10:4455"))
         assertEquals(sceneOrderKey("192.168.1.10:4455"), sceneOrderKey("ws://192.168.1.10:4455"))
+        assertEquals(sceneOrderKey("192.168.1.10:4455"), sceneOrderKey("ws://192.168.1.10:4455/"))
         assertEquals("scene_order:wss://example.com", sceneOrderKey("wss://example.com"))
+        assertEquals(sceneOrderKey("wss://example.com"), sceneOrderKey("wss://example.com:443/"))
     }
 }
