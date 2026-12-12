@@ -12,6 +12,9 @@
     <string name="connect">Connect</string>
     <string name="cancel">Cancel</string>
     <string name="forget_server">Forget this server</string>
+    <string name="forget_server_confirm_title">Forget this server?</string>
+    <string name="forget_server_confirm_message">The saved address and password will be deleted from this phone.</string>
+    <string name="forget">Forget</string>
     <string name="settings">Settings</string>
     <string name="retry">Retry</string>
     <string name="status_connecting">Connecting…</string>
