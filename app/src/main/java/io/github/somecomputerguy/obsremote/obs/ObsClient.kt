@@ -25,6 +25,9 @@ data class SceneState(
 
 class ObsRequestException(val code: Int, message: String) : Exception(message)
 
+internal fun isCollectionChangingFailure(e: Throwable?): Boolean =
+    e is ObsRequestException && e.code == -1 && e.message == "Scene collection changing"
+
 class ObsClient(
     private val scope: CoroutineScope,
     private val http: OkHttpClient = defaultClient(),
@@ -314,7 +317,8 @@ class ObsClient(
                 throw e
             } catch (e: Exception) {
                 val (stale, paused) = synchronized(lock) {
-                    (gen != generation || terminalLatch || _connection.value !is ConnectionState.Connected) to collectionChanging
+                    (gen != generation || terminalLatch || _connection.value !is ConnectionState.Connected) to
+                        (collectionChanging || isCollectionChangingFailure(e))
                 }
                 if (initial && !stale && !paused) {
                     failInitialLoad(gen, e)
@@ -582,7 +586,6 @@ class ObsClient(
                 "SceneListChanged" -> if (parsedScenes != null) listSnap = snap.second?.let { uniqueDisplayName(it, parsedScenes!!.second) }
             }
             val respComment = if (msg.optInt("op", -1) == 7) d.optJSONObject("requestStatus")?.optString("comment", "")?.takeIf { it.isNotBlank() }?.let { clean(it) } else null
-            if (msg.optInt("op", -1) == 5 && d.optString("eventType") == "CurrentSceneCollectionChanging") synchronized(sendLock) { synchronized(lock) { collectionChanging = true } }
             var helloAction: HelloAction? = null
             var completion: (() -> Unit)? = null
             synchronized(lock) {
