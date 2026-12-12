@@ -31,18 +31,16 @@ class SettingsStore internal constructor(private val prefs: SettingsPrefs, priva
             } else if (ivText == null || ctText == null) {
                 ConnectionSettings(u, "", passwordUnreadable = true)
             } else {
-                val alias = prefs.getString(KEY_PW_ALIAS)?.takeIf { it == ALIAS || it == ALIAS_ALT } ?: ALIAS
-                try {
-                    ConnectionSettings(u, cipher.decrypt(ivText, ctText, alias))
-                } catch (e: Exception) {
-                    if (!isTransientKeystoreError(e)) {
-                        ConnectionSettings(u, "", passwordUnreadable = true)
-                    } else try {
-                        ConnectionSettings(u, cipher.decrypt(ivText, ctText, alias))
-                    } catch (e2: Exception) {
-                        ConnectionSettings(u, "", passwordUnreadable = true)
+                val storedAlias = prefsString(KEY_PW_ALIAS)?.takeIf { it == ALIAS || it == ALIAS_ALT }
+                val aliases = if (storedAlias != null) listOf(storedAlias) else listOf(ALIAS, ALIAS_ALT)
+                val password = aliases.firstNotNullOfOrNull { alias ->
+                    try {
+                        cipher.decrypt(ivText, ctText, alias)
+                    } catch (e: Exception) {
+                        if (!isTransientKeystoreError(e)) null else try { cipher.decrypt(ivText, ctText, alias) } catch (e2: Exception) { null }
                     }
                 }
+                if (password != null) ConnectionSettings(u, password) else ConnectionSettings(u, "", passwordUnreadable = true)
             }
         } catch (e: Exception) {
             ConnectionSettings(url ?: "", "", passwordUnreadable = true)
@@ -57,11 +55,11 @@ class SettingsStore internal constructor(private val prefs: SettingsPrefs, priva
             if (settings.password.isEmpty()) {
                 if (settings.passwordUnreadable) editor.commit()
                 else {
-                    val storedAlias = prefs.getString(KEY_PW_ALIAS)?.takeIf { it == ALIAS || it == ALIAS_ALT } ?: ALIAS
+                    val storedAlias = prefsString(KEY_PW_ALIAS)?.takeIf { it == ALIAS || it == ALIAS_ALT } ?: ALIAS
                     editor.remove(KEY_PW_IV).remove(KEY_PW_CT).remove(KEY_PW_ALIAS).commit() && deleteKey(storedAlias)
                 }
             } else {
-                val currentAlias = prefs.getString(KEY_PW_ALIAS)?.takeIf { it == ALIAS || it == ALIAS_ALT } ?: ALIAS
+                val currentAlias = prefsString(KEY_PW_ALIAS)?.takeIf { it == ALIAS || it == ALIAS_ALT } ?: ALIAS
                 var result: Pair<String, Pair<String, String>>? = null
                 try {
                     result = currentAlias to cipher.encrypt(settings.password, currentAlias)
@@ -72,8 +70,8 @@ class SettingsStore internal constructor(private val prefs: SettingsPrefs, priva
                         newAlias to cipher.encrypt(settings.password, newAlias)
                     } catch (e: Exception) {
                         if (!isBadKeyError(e)) return false
-                        val storedAlias = prefs.getString(KEY_PW_ALIAS)?.takeIf { it == ALIAS || it == ALIAS_ALT }
-                        if (storedAlias != currentAlias && (prefs.getString(KEY_PW_CT) != null || prefs.getString(KEY_PW_IV) != null)) return false
+                        val storedAlias = prefsString(KEY_PW_ALIAS)?.takeIf { it == ALIAS || it == ALIAS_ALT }
+                        if (storedAlias != currentAlias && (prefsString(KEY_PW_CT) != null || prefsString(KEY_PW_IV) != null)) return false
                         try { cipher.deleteEntry(newAlias) } catch (e: Exception) { return false }
                         try { newAlias to cipher.encrypt(settings.password, newAlias) } catch (e: Exception) { return false }
                     }
@@ -149,26 +147,43 @@ class SettingsStore internal constructor(private val prefs: SettingsPrefs, priva
 
     fun saveHoldDelayMs(ms: Int): Boolean = commitSingleKey(KEY_HOLD_DELAY_MS, ms.toString())
 
+    private fun prefsString(key: String): String? = try { prefs.getString(key) } catch (e: Exception) { null }
+    private fun SettingsPrefs.Editor.putAny(key: String, v: Any?) {
+        when (v) {
+            is String -> putString(key, v)
+            is Int -> putInt(key, v)
+            is Long -> putLong(key, v)
+            is Boolean -> putBoolean(key, v)
+            is Float -> putFloat(key, v)
+            is Set<*> -> putStringSet(key, v.filterIsInstance<String>().toSet())
+            null -> remove(key)
+            else -> putString(key, v.toString())
+        }
+    }
     private fun restoreWithRetry(restore: () -> Boolean): Boolean { repeat(3) { if (restore()) return true }; return false }
     private fun deleteKey(alias: String): Boolean {
         try { cipher.deleteEntry(alias); return true } catch (e: Exception) { }
         return try { cipher.deleteEntry(alias); true } catch (e: Exception) { false }
     }
-    private fun restoreSnapshot(before: Map<String, *>): Boolean = try { val e = prefs.edit(); for (k in KEYS) { val v = before[k] as? String; if (v == null) e.remove(k) else e.putString(k, v) }; e.commit() } catch (e: Exception) { false }
-    private fun restoreAll(before: Map<String, *>): Boolean = try { val e = prefs.edit().clear(); for ((k, v) in before) if (v is String) e.putString(k, v); e.commit() } catch (e: Exception) { false }
-    private fun restoreKey(key: String, value: String?): Boolean = try { val e = prefs.edit(); if (value == null) e.remove(key) else e.putString(key, value); e.commit() } catch (e: Exception) { false }
+    private fun restoreSnapshot(before: Map<String, *>): Boolean = try { val e = prefs.edit(); for (k in KEYS) { if (k in before) e.putAny(k, before[k]) else e.remove(k) }; e.commit() } catch (e: Exception) { false }
+    private fun restoreAll(before: Map<String, *>): Boolean = try { val e = prefs.edit().clear(); for ((k, v) in before) e.putAny(k, v); e.commit() } catch (e: Exception) { false }
+    private fun restoreKey(key: String, present: Boolean, value: Any?): Boolean = try { val e = prefs.edit(); if (present) e.putAny(key, value) else e.remove(key); e.commit() } catch (e: Exception) { false }
     private fun commitSingleKey(key: String, value: String?): Boolean {
-        var previous: String? = null
+        var previous: Any? = null
+        var previousPresent = false
         var snapshotTaken = false
+        try {
+            val snap = prefs.all
+            previousPresent = key in snap; previous = snap[key]; snapshotTaken = true
+        } catch (e: Exception) { }
         val committed = try {
-            previous = prefs.getString(key); snapshotTaken = true
             val editor = prefs.edit()
             if (value == null) editor.remove(key) else editor.putString(key, value)
             editor.commit()
         } catch (e: Exception) {
             false
         }
-        val restored = if (committed || !snapshotTaken) true else restoreWithRetry { restoreKey(key, previous) }
+        val restored = if (committed || !snapshotTaken) true else restoreWithRetry { restoreKey(key, previousPresent, previous) }
         return committed && restored
     }
 
@@ -190,14 +205,14 @@ internal interface SettingsPrefs {
     fun getString(key: String): String?
     val all: Map<String, *>
     fun edit(): Editor
-    interface Editor { fun putString(key: String, value: String): Editor; fun remove(key: String): Editor; fun clear(): Editor; fun commit(): Boolean }
+    interface Editor { fun putString(key: String, value: String): Editor; fun putInt(key: String, value: Int): Editor; fun putLong(key: String, value: Long): Editor; fun putBoolean(key: String, value: Boolean): Editor; fun putFloat(key: String, value: Float): Editor; fun putStringSet(key: String, value: Set<String>): Editor; fun remove(key: String): Editor; fun clear(): Editor; fun commit(): Boolean }
 }
 private class AndroidSettingsPrefs(private val prefs: SharedPreferences) : SettingsPrefs {
     override fun getString(key: String): String? = prefs.getString(key, null)
     override val all: Map<String, *> get() = prefs.all
     override fun edit(): SettingsPrefs.Editor = object : SettingsPrefs.Editor {
         private val e = prefs.edit()
-        override fun putString(key: String, value: String): SettingsPrefs.Editor = apply { e.putString(key, value) }; override fun remove(key: String): SettingsPrefs.Editor = apply { e.remove(key) }
+        override fun putString(key: String, value: String): SettingsPrefs.Editor = apply { e.putString(key, value) }; override fun putInt(key: String, value: Int): SettingsPrefs.Editor = apply { e.putInt(key, value) }; override fun putLong(key: String, value: Long): SettingsPrefs.Editor = apply { e.putLong(key, value) }; override fun putBoolean(key: String, value: Boolean): SettingsPrefs.Editor = apply { e.putBoolean(key, value) }; override fun putFloat(key: String, value: Float): SettingsPrefs.Editor = apply { e.putFloat(key, value) }; override fun putStringSet(key: String, value: Set<String>): SettingsPrefs.Editor = apply { e.putStringSet(key, value) }; override fun remove(key: String): SettingsPrefs.Editor = apply { e.remove(key) }
         override fun clear(): SettingsPrefs.Editor = apply { e.clear() }; override fun commit(): Boolean = e.commit()
     }
 }

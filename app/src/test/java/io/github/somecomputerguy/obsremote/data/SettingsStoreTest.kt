@@ -34,8 +34,8 @@ class SettingsStoreTest {
         val commits = mutableListOf<Boolean>()
         override fun getString(key: String): String? = map[key] as String?; override val all: Map<String, *> get() = map.toMap()
         override fun edit(): SettingsPrefs.Editor = object : SettingsPrefs.Editor {
-            private val pending = mutableMapOf<String, String?>(); private var wipe = false
-            override fun putString(key: String, value: String) = apply { pending[key] = value }; override fun remove(key: String) = apply { pending[key] = null }; override fun clear() = apply { wipe = true }
+            private val pending = mutableMapOf<String, Any?>(); private var wipe = false
+            override fun putString(key: String, value: String) = apply { pending[key] = value }; override fun putInt(key: String, value: Int) = apply { pending[key] = value }; override fun putLong(key: String, value: Long) = apply { pending[key] = value }; override fun putBoolean(key: String, value: Boolean) = apply { pending[key] = value }; override fun putFloat(key: String, value: Float) = apply { pending[key] = value }; override fun putStringSet(key: String, value: Set<String>) = apply { pending[key] = value.toSet() }; override fun remove(key: String) = apply { pending[key] = null }; override fun clear() = apply { wipe = true }
             override fun commit(): Boolean { if (wipe) map.clear(); pending.forEach { (k, v) -> if (v == null) map.remove(k) else map[k] = v }; return commits.removeFirstOrNull() ?: true }
         }
     }
@@ -218,5 +218,31 @@ class SettingsStoreTest {
         assertNull(store.load()); assertFalse(prefs.map.containsKey("url")); assertFalse(prefs.map.containsKey("pw_iv")); assertFalse(prefs.map.containsKey("pw_ct")); assertFalse(prefs.map.containsKey("pw_alias"))
         assertEquals(listOf("obsr_password", "obsr_password_2"), cipher.deleted)
         assertEquals(listOf("X", "Y"), store.sceneOrder("ws://other:4455"))
+    }
+    @Test fun singleKeyWriteRepairsNonStringValueAndFailedWriteRestoresItTyped() {
+        val prefs = FakePrefs(); val store = store(prefs)
+        prefs.map["hold_mode_enabled"] = 1; assertTrue(store.saveHoldMode(false)); assertFalse(store.loadHoldMode()); assertEquals("false", prefs.map["hold_mode_enabled"])
+        prefs.map["hold_delay_ms"] = 42L; assertTrue(store.saveHoldDelayMs(250)); assertEquals(250, store.loadHoldDelayMs())
+        prefs.map["scene_order:ws://h"] = 42; assertTrue(store.saveSceneOrder("ws://h:4455", listOf("A"))); assertEquals(listOf("A"), store.sceneOrder("ws://h:4455"))
+        prefs.map["scene_order:ws://h"] = true; assertTrue(store.clearSceneOrder("ws://h:4455")); assertFalse(prefs.map.containsKey("scene_order:ws://h"))
+        prefs.map["hold_mode_enabled"] = 7; prefs.commits += listOf(false, true); assertFalse(store.saveHoldMode(true)); assertEquals(7, prefs.map["hold_mode_enabled"])
+    }
+    @Test fun failedSaveAndClearRollbackPreserveNonStringValues() {
+        val prefs = FakePrefs(); val store = store(prefs); val old = ConnectionSettings("ws://old:4455", "oldpw"); assertTrue(store.save(old))
+        prefs.map["pw_iv"] = 123; prefs.map["hold_mode_enabled"] = 1
+        prefs.commits += listOf(false, true); assertFalse(store.save(ConnectionSettings("ws://new:4455", "newpw")))
+        assertEquals(123, prefs.map["pw_iv"]); assertEquals("ws://old:4455", prefs.map["url"]); assertEquals("obsr_password", prefs.map["pw_alias"])
+        prefs.commits += listOf(false, true); assertFalse(store.clear())
+        assertEquals(123, prefs.map["pw_iv"]); assertEquals(1, prefs.map["hold_mode_enabled"]); assertEquals("ws://old:4455", prefs.map["url"])
+        prefs.map["pw_iv"] = "iv"; assertEquals(old, store.load())
+    }
+    @Test fun loadProbesAlternateAliasWhenPwAliasMissingOrInvalid() {
+        val prefs = FakePrefs(); val store = store(prefs)
+        prefs.map["url"] = "ws://h:4455"; prefs.map["pw_iv"] = "iv"; prefs.map["pw_ct"] = Base64.getEncoder().encodeToString("obsr_password_2|oldpw".toByteArray())
+        assertEquals(ConnectionSettings("ws://h:4455", "oldpw"), store.load())
+        prefs.map["pw_alias"] = "garbage"; assertEquals("oldpw", store.load()?.password)
+        prefs.map["pw_ct"] = Base64.getEncoder().encodeToString("obsr_password|primary".toByteArray()); prefs.map.remove("pw_alias")
+        assertEquals("primary", store.load()?.password)
+        prefs.map["pw_alias"] = 9; assertEquals("primary", store.load()?.password)
     }
 }

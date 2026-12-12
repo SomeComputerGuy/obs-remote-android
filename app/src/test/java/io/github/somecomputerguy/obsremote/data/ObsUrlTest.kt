@@ -79,6 +79,8 @@ class ObsUrlTest {
         "ws://[fd00::1" to null,
         "ws://ｅｘａｍｐｌｅ.com" to "ws://example.com:4455",
         "ws://münchen.de" to "ws://xn--mnchen-3ya.de:4455",
+        "ws://good.example.com;secret" to null,
+        "ws://good.example.com:4455;secret" to null,
     )
 
     @Test
@@ -92,5 +94,11 @@ class ObsUrlTest {
     fun unicodeFormatAndSlashLikeCharsInHostRejected() {
         val bad = listOf('​', '‌', '‍', '‎', '‏', '⁠', '﻿', '­', '‮', '؜', '᠎', ' ', ' ', '⁄', '∕')
         for (c in bad) assertEquals("U+%04X".format(c.code), null, ObsUrl.normalize("ws://obs${c}example.com"))
+    }
+
+    @Test
+    fun supplementaryFormatAndVariationSelectorsInHostRejected() {
+        val bad = listOf("𝅳", "󠀁", "️", "󠈀")
+        for (s in bad) assertEquals("cp U+%X".format(s.codePointAt(0)), null, ObsUrl.normalize("ws://obs${s}example.com"))
     }
 }

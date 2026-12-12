@@ -48,6 +48,12 @@ class ConnectionSettingsTest {
         val v6 = ConnectionSettings("ws://user:pass@[fd00::1]:4455", "pw").toString(); assertEquals("ConnectionSettings(url=ws://[fd00::1]:4455, password=***, passwordUnreadable=false)", v6); assertFalse(v6.contains("user"))
         assertEquals("ConnectionSettings(url=wss://[fd00::1]:8443, password=***, passwordUnreadable=false)", ConnectionSettings("wss://[fd00::1]:8443", "pw").toString())
     }
+    @Test fun toStringStopsAuthorityAtSemicolon() {
+        val s = ConnectionSettings("ws://good.example.com;secret", "pw").toString()
+        assertEquals("ConnectionSettings(url=ws://good.example.com:4455, password=***, passwordUnreadable=false)", s)
+        assertFalse(s.contains("secret")); assertFalse(s.contains(';'))
+        assertFalse(ConnectionSettings("ws://good.example.com:4455;secret", "pw").toString().contains("secret"))
+    }
     @Test fun toStringStripsBackslashQueryFragmentAfterAuthority() {
         val shown = "ConnectionSettings(url=ws://obs.example.com:4455, password=***, passwordUnreadable=false)"
         val a = ConnectionSettings("ws://obs.example.com\\secretpath", "pw").toString()
