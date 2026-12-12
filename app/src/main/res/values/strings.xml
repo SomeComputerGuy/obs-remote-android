@@ -34,6 +34,10 @@
     <string name="password_unreadable">The saved password could not be read. Enter it again.</string>
     <string name="settings_save_failed">Couldn\'t save the connection settings. They may not be remembered.</string>
     <string name="settings_clear_failed">Couldn\'t delete the saved settings.</string>
+    <string name="scan_qr_code">Scan QR code</string>
+    <string name="scan_qr_hint">Point the camera at the QR code in OBS: Tools &gt; WebSocket Server Settings &gt; Show Connect Info</string>
+    <string name="camera_permission_needed">Camera permission is needed to scan the code.</string>
+    <string name="not_obs_code">Not an OBS connect code</string>
     <string name="disconnect">Disconnect</string>
     <string name="notification_channel_connection">Connection</string>
 </resources>
