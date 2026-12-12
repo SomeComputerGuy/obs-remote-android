@@ -140,6 +140,14 @@ class SettingsStore internal constructor(private val prefs: SettingsPrefs, priva
 
     fun saveHoldMode(enabled: Boolean): Boolean = commitSingleKey(KEY_HOLD_MODE, enabled.toString())
 
+    fun loadHoldDelayMs(): Int = try {
+        parseHoldDelayMs(prefs.getString(KEY_HOLD_DELAY_MS) ?: "") ?: HOLD_DELAY_DEFAULT_MS
+    } catch (e: Exception) {
+        HOLD_DELAY_DEFAULT_MS
+    }
+
+    fun saveHoldDelayMs(ms: Int): Boolean = commitSingleKey(KEY_HOLD_DELAY_MS, ms.toString())
+
     private fun restoreWithRetry(restore: () -> Boolean): Boolean { repeat(3) { if (restore()) return true }; return false }
     private fun deleteKey(alias: String): Boolean {
         try { cipher.deleteEntry(alias); return true } catch (e: Exception) { }
@@ -170,6 +178,7 @@ class SettingsStore internal constructor(private val prefs: SettingsPrefs, priva
         const val KEY_PW_CT = "pw_ct"
         const val KEY_PW_ALIAS = "pw_alias"
         const val KEY_HOLD_MODE = "hold_mode_enabled"
+        const val KEY_HOLD_DELAY_MS = "hold_delay_ms"
         const val ALIAS = "obsr_password"
         const val ALIAS_ALT = "obsr_password_2"
         private val KEYS = listOf(KEY_URL, KEY_PW_IV, KEY_PW_CT, KEY_PW_ALIAS)
@@ -222,6 +231,14 @@ private object AndroidPasswordCipher : PasswordCipher {
     }
     private const val TRANSFORMATION = "AES/GCM/NoPadding"
     private const val TAG_BITS = 128
+}
+
+internal const val HOLD_DELAY_DEFAULT_MS = 500
+
+internal fun parseHoldDelayMs(text: String): Int? {
+    val trimmed = text.trim()
+    if (trimmed.isEmpty() || trimmed.any { it !in '0'..'9' }) return null
+    return trimmed.toIntOrNull()?.takeIf { it in 0..1000 }
 }
 
 internal fun isBadKeyError(e: Throwable): Boolean {

@@ -94,6 +94,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val scenes = manager.scenes
     val displayScenes = manager.displayScenes
     val holdMode = manager.holdMode
+    val holdDelayMs = manager.holdDelayMs
     val hasCustomOrder = manager.hasCustomOrder
     val scenesLoaded = manager.scenesLoaded
     val shouldBeConnected = manager.shouldBeConnected
@@ -434,6 +435,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setHoldMode(enabled: Boolean) = manager.setHoldMode(enabled)
+    fun setHoldDelayMs(ms: Int) = manager.setHoldDelayMs(ms)
     fun resetSceneOrder(url: String? = null) = manager.resetSceneOrder(url)
     fun onSceneOrderChanged(ordered: List<String>) = manager.onSceneOrderChanged(ordered)
 

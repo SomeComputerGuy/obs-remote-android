@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="scene_list_tap_hint">Tap a scene to switch</string>
+    <string name="hold_delay_label">Hold time (ms)</string>
+    <string name="hold_delay_error">Enter 0 to 1000</string>
+</resources>

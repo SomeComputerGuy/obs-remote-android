@@ -39,6 +39,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.somecomputerguy.obsremote.R
 import io.github.somecomputerguy.obsremote.data.ObsUrl
+import io.github.somecomputerguy.obsremote.data.parseHoldDelayMs
 import io.github.somecomputerguy.obsremote.net.PhoneConnectionType
 import io.github.somecomputerguy.obsremote.net.PhoneNetworkObserver
 import io.github.somecomputerguy.obsremote.net.isDifferentNetwork
@@ -80,17 +82,24 @@ fun SettingsScreen(viewModel: AppViewModel) {
     val authError by viewModel.authError.collectAsStateWithLifecycle()
     val formError by viewModel.formError.collectAsStateWithLifecycle()
     val holdMode by viewModel.holdMode.collectAsStateWithLifecycle()
+    val holdDelayMs by viewModel.holdDelayMs.collectAsStateWithLifecycle()
     val hasCustomOrder by viewModel.hasCustomOrder.collectAsStateWithLifecycle()
     var showPassword by rememberSaveable(settingsVisit) { mutableStateOf(false) }
     var addressError by rememberSaveable(settingsVisit) { mutableStateOf<String?>(null) }
     var showResetServerConfirm by rememberSaveable { mutableStateOf(false) }
     var showResetOrderConfirm by rememberSaveable { mutableStateOf(false) }
     var resetTargetUrl by rememberSaveable { mutableStateOf<String?>(null) }
+    var holdDelayText by rememberSaveable(settingsVisit) { mutableStateOf(holdDelayMs.toString()) }
+    LaunchedEffect(holdDelayMs) {
+        val parsed = parseHoldDelayMs(holdDelayText)
+        if (parsed != null && parsed != holdDelayMs) holdDelayText = holdDelayMs.toString()
+    }
     val scan = rememberSaveable(saver = qrScanUiStateSaver) { QrScanUiState() }
     val passwordFocus = remember { FocusRequester() }
     val addressBringIntoView = remember { BringIntoViewRequester() }
     val scope = rememberCoroutineScope()
     val invalidAddress = stringResource(R.string.invalid_address)
+    val holdDelayErrorText = stringResource(R.string.hold_delay_error)
     val base = draft ?: saved
     val dirty = settingsSaveDirty(address, password, base?.url, base?.let { seedPassword(conn, it.password) }, base?.passwordUnreadable == true)
     val onSave: () -> Unit = {
@@ -174,6 +183,22 @@ fun SettingsScreen(viewModel: AppViewModel) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 4.dp),
         )
+        if (holdMode) {
+            val parsedHoldDelay = parseHoldDelayMs(holdDelayText)
+            OutlinedTextField(
+                value = holdDelayText,
+                onValueChange = {
+                    holdDelayText = it
+                    parseHoldDelayMs(it)?.let { ms -> viewModel.setHoldDelayMs(ms) }
+                },
+                label = { Text(stringResource(R.string.hold_delay_label)) },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                singleLine = true,
+                isError = parsedHoldDelay == null,
+                supportingText = { if (parsedHoldDelay == null) Text(holdDelayErrorText) },
+                modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+            )
+        }
         OutlinedButton(
             onClick = { resetTargetUrl = (draft ?: saved)?.url; showResetOrderConfirm = true },
             enabled = hasCustomOrder,
