@@ -57,6 +57,9 @@ class ObsUrlTest {
         "ws://obs .example.com" to null,
         "192.168.1. 10" to null,
         "ws://obs.example.com/w s" to null,
+        "ws://obs.example.com:٤٤٥٥" to null,
+        "ws://obs.example.com:４４５５" to null,
+        "obs.example.com:١٢٣٤" to null,
     )
 
     @Test

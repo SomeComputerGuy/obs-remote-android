@@ -43,6 +43,8 @@ class ObsConnectUriTest {
         Case("obsws://fe80::1:abc/pw", null, null),
         Case("obsws://fe80::1:99999/pw", null, null),
         Case("obsws://gg::hh:4455/pw", null, null),
+        Case("obsws://192.168.1.10:٤٤٥٥/pw", null, null),
+        Case("obsws://192.168.1.10:４４５５/pw", null, null),
     )
     @Test fun parseTable() { for (c in cases) { val got = ObsConnectUri.parse(c.input); assertEquals("input <${c.input}> url", c.url, got?.url); assertEquals("input <${c.input}> password", c.password, got?.password) } }
     @Test fun unpairedSurrogatesRejected() {

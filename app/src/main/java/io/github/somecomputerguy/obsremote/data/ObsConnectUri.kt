@@ -24,7 +24,7 @@ object ObsConnectUri {
             if (host.isEmpty() || '[' in host || ']' in host) return null
             authority.substringAfterLast(':')
         }
-        val port = portText.takeIf { it.isNotEmpty() && it.all(Char::isDigit) }?.toIntOrNull() ?: return null
+        val port = portText.takeIf { it.isNotEmpty() && it.all { c -> c in '0'..'9' } }?.toIntOrNull() ?: return null
         if (port !in 1..65535) return null
         val bracketed = if (!authority.startsWith("[") && authority.substringBeforeLast(':').contains(':')) "[${authority.substringBeforeLast(':')}]:${authority.substringAfterLast(':')}" else authority
         val url = ObsUrl.normalize("ws://$bracketed") ?: return null
