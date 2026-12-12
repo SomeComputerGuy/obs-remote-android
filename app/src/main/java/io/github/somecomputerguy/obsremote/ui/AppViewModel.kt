@@ -75,6 +75,8 @@ internal fun nextPendingSaveRoute(route: Boolean, conn: ConnectionState): Boolea
 internal fun shouldClearPendingSaveOnDisconnected(pendingGen: Int, staleClearGen: Int): Boolean =
     !(staleClearGen != 0 && staleClearGen == pendingGen)
 
+internal fun shouldReassertPendingSave(conn: ConnectionState): Boolean = conn is ConnectionState.Connecting
+
 internal fun shouldRouteAuthFailureToSetup(screen: UiScreen, savedExists: Boolean): Boolean =
     screen == UiScreen.Main && !savedExists
 
@@ -419,10 +421,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             if (hasStaleAuthFailure()) { staleClearSaveGen = saveGen; manager.disconnectByUser() }
             if (!intentStillCurrent(gen, intentSeq)) return@launch
             manager.connectFromSetup(url, password)
-            // The stale-clear disconnect may have raced the Disconnected collector clearing
-            // pendingSave; re-assert it for this attempt once the connect has started. The
-            // generation gate above also exempts that disconnect whenever it is processed.
-            if (intentStillCurrent(gen, intentSeq) && saveGen == pendingSaveGen) { _pendingSave.value = true; pendingSaveRoute = true }
+            // Re-assert only while in flight (Connecting); if already resolved (service-start
+            // failure -> Disconnected, or fast Failed/Connected consumed by the collector),
+            // clear instead so Save re-enables and consumed flags are not resurrected.
+            if (intentStillCurrent(gen, intentSeq) && saveGen == pendingSaveGen) {
+                val conn = manager.connection.value
+                if (shouldReassertPendingSave(conn)) { _pendingSave.value = true; pendingSaveRoute = true }
+                else { _pendingSave.value = false; pendingSaveRoute = nextPendingSaveRoute(pendingSaveRoute, conn) }
+            }
         }
     }
 

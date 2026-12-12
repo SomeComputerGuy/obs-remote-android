@@ -273,6 +273,7 @@ class ObsClient(
                 val bad = when {
                     socket !== sock || generation != gen || _connection.value !is ConnectionState.Connected -> "Connection closed"
                     collectionChanging -> "Scene collection changing"
+                    System.nanoTime() >= deadlineNs -> "Timed out"
                     else -> null
                 }
                 if (bad != null) { pending.remove(id); throw ObsRequestException(-1, bad) }
