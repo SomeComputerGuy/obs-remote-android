@@ -205,6 +205,8 @@ private class FakeObs(
         }
     }
 
+    fun pendingHeldCount(): Int = synchronized(heldSceneLists) { heldSceneLists.size }
+
     fun releaseHeldSceneList() {
         val held = synchronized(heldSceneLists) { if (heldSceneLists.isEmpty()) null else heldSceneLists.removeAt(0) }
         held?.invoke()
@@ -278,8 +280,7 @@ class ObsClientTest {
     }
 
     private suspend fun staleCycle(fake: FakeObs, client: ObsClient) {
-        val before = fake.heldSceneListCount
-        withTimeout(5_000) { while (fake.heldSceneListCount == before && client.connection.value !is ConnectionState.Failed) kotlinx.coroutines.delay(10) }
+        withTimeout(5_000) { while (fake.pendingHeldCount() == 0 && client.connection.value !is ConnectionState.Failed) kotlinx.coroutines.delay(10) }
         fake.sendEvent("CurrentProgramSceneChanged", JSONObject().put("sceneName", "Scene C")); fake.releaseHeldSceneList()
     }
 
@@ -1188,7 +1189,7 @@ class ObsClientTest {
         kotlinx.coroutines.delay(1_000) // the Identified-anchored initial deadline has passed
         fake.holdAllSceneListResponses = true; fake.scenes = listOf("Alpha" to 0, "Beta" to 1); fake.programScene = "Alpha"; client.refresh()
         repeat(3) { staleCycle(fake, client) }
-        val before = fake.heldSceneListCount; withTimeout(5_000) { while (fake.heldSceneListCount == before) kotlinx.coroutines.delay(10) }
+        withTimeout(5_000) { while (fake.pendingHeldCount() == 0) kotlinx.coroutines.delay(10) }
         fake.releaseHeldSceneList()
         assertEquals(listOf("Beta", "Alpha"), awaitScenes(client) { it.scenes == listOf("Beta", "Alpha") }.scenes)
         assertEquals(ConnectionState.Connected, client.connection.value)
@@ -1367,6 +1368,7 @@ class ObsClientTest {
         withTimeout(5_000) { while (fake.heldSceneListCount < heldBase + 5) kotlinx.coroutines.delay(10) }
         fake.scenes = listOf("Scene A" to 0, "Scene B" to 1, "Scene D" to 2); fake.programScene = "Scene D"
         fake.sendEvent("SceneListChanged", JSONObject().put("scenes", sceneArray(fake.scenes)))
+        awaitScenes(client) { it.scenes == listOf("Scene D", "Scene B", "Scene A") }
         fake.releaseHeldSceneList() // fifth response still carries the pre-event list; the cap accept must schedule a fresh pass
         withTimeout(5_000) { while (fake.heldSceneListCount < heldBase + 6) kotlinx.coroutines.delay(10) }
         fake.releaseHeldSceneList()
