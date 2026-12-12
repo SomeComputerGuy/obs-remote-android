@@ -51,6 +51,7 @@ class ObsClient(
     private var identifyJob: Job? = null
     private var identifySent = false
     private var refreshDirty = false
+    private var refreshWake: CompletableDeferred<Unit>? = null
     private var refreshInitial = false
     private var collectionChanging = false
     private val pending = ConcurrentHashMap<String, Pair<Int, CompletableDeferred<JSONObject>>>()
@@ -177,7 +178,8 @@ class ObsClient(
                 JSONObject()
                     .put("sourceName", sourceName)
                     .put("imageFormat", "jpg")
-                    .put("imageWidth", width)
+                    // obs-websocket GetSourceScreenshot restricts imageWidth to 8..4096 (docs/generated/protocol.md).
+                    .put("imageWidth", width.coerceIn(8, 4096))
                     .put("imageCompressionQuality", 70),
             )
             val raw = data.optString("imageData", "")
@@ -236,6 +238,7 @@ class ObsClient(
             if (refreshJob?.isActive == true) {
                 refreshDirty = true
                 if (initial) refreshInitial = true
+                refreshWake?.complete(Unit)
                 return
             }
             refreshDirty = false
@@ -247,6 +250,9 @@ class ObsClient(
     private suspend fun refreshLoop(gen: Int) {
         var failures = 0
         while (true) {
+            val wake = CompletableDeferred<Unit>()
+            val topJob = currentCoroutineContext()[Job]
+            synchronized(lock) { if (refreshJob === topJob) refreshWake = wake }
             val initial = synchronized(lock) { refreshInitial }
             try {
                 refreshScenes(gen, if (initial) initialLoadTimeoutMs else requestTimeoutMs)
@@ -263,7 +269,8 @@ class ObsClient(
                     failures++
                     val myJob = currentCoroutineContext()[Job]
                     synchronized(lock) { if (refreshJob === myJob) refreshDirty = true }
-                    delay(when (failures) { 1 -> 1_000L; 2 -> 2_000L; 3 -> 5_000L; else -> 10_000L })
+                    val backoff = when (failures) { 1 -> 1_000L; 2 -> 2_000L; 3 -> 5_000L; else -> 10_000L }
+                    try { withTimeout(backoff) { wake.await() } } catch (e: TimeoutCancellationException) { }
                 }
             }
             val myJob = currentCoroutineContext()[Job]

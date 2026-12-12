@@ -183,7 +183,8 @@ private class FakeObs(
             }
             "GetSourceScreenshot" -> {
                 lastScreenshot = data
-                if (screenshotFail) {
+                val w = data?.optInt("imageWidth", -1) ?: -1
+                if (screenshotFail || w < 8 || w > 4096) {
                     respond(ws, type, id, ok = false, code = 600, comment = "no screenshot")
                 } else {
                     val resp = JSONObject().put(
@@ -920,6 +921,41 @@ class ObsClientTest {
         fake2.sendEvent("SceneListChanged", JSONObject().put("scenes", JSONObject.NULL))
         fake2.sendEvent("CurrentProgramSceneChanged", JSONObject().put("sceneName", "Scene C"))
         assertEquals(listOf("Scene C", "Scene B", "Scene A"), awaitScenes(client2) { it.programScene == "Scene C" }.scenes)
+    }
+
+    @Test
+    fun screenshotWidthClampedToProtocolRange() = runBlocking {
+        val fake = FakeObs()
+        val client = newClient()
+        client.connect(startServer(fake), "testpassword")
+        awaitConnected(client)
+        assertArrayEquals(fake.screenshotBytes, client.screenshot("Scene B", 1))
+        assertEquals(8, fake.lastScreenshot?.optInt("imageWidth"))
+        assertArrayEquals(fake.screenshotBytes, client.screenshot("Scene B", 100_000))
+        assertEquals(4096, fake.lastScreenshot?.optInt("imageWidth"))
+        assertArrayEquals(fake.screenshotBytes, client.screenshot("Scene B", 640))
+        assertEquals(640, fake.lastScreenshot?.optInt("imageWidth"))
+    }
+
+    @Test
+    fun refreshDuringFailureBackoffWakesImmediately() = runBlocking {
+        val fake = FakeObs()
+        val client = newClient()
+        client.connect(startServer(fake), "testpassword")
+        awaitConnected(client)
+        awaitScenes(client) { it.programScene == "Scene B" }
+        val baseline = fake.sceneListRequests
+        fake.failSceneList = true
+        fake.sendEvent("SceneCreated", JSONObject().put("sceneName", "Scene D"))
+        withTimeout(10_000) { while (fake.sceneListRequests < baseline + 3) kotlinx.coroutines.delay(10) }
+        // Third failure leaves the loop in the 5s backoff rung; a new refresh must wake it now.
+        fake.failSceneList = false
+        fake.scenes = listOf("Scene A" to 0, "Scene B" to 1, "Scene D" to 2)
+        fake.programScene = "Scene D"
+        fake.sendEvent("SceneCreated", JSONObject().put("sceneName", "Scene D"))
+        val state = withTimeout(2_000) { client.scenes.first { it.scenes.contains("Scene D") } }
+        assertEquals(listOf("Scene D", "Scene B", "Scene A"), state.scenes)
+        assertEquals("Scene D", state.programScene)
     }
 
     @Test fun helloAuthenticationNotAnObjectIsProtocolError() = runBlocking {
