@@ -64,9 +64,7 @@ class MainActivity : ComponentActivity() {
                 ) { granted -> if (!granted) viewModel.reportNotificationDenied() }
                 var notificationAsked by rememberSaveable { mutableStateOf(false) }
                 LaunchedEffect(shouldBeConnected) {
-                    if (!shouldBeConnected) {
-                        notificationAsked = false
-                    } else if (!notificationAsked) {
+                    if (shouldBeConnected && !notificationAsked) {
                         notificationAsked = true
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                             context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
