@@ -195,21 +195,16 @@ class ObsClient(
     private suspend fun request(type: String, data: JSONObject?, timeoutMs: Long = requestTimeoutMs): JSONObject {
         val id = UUID.randomUUID().toString()
         val deferred = CompletableDeferred<JSONObject>()
-        val ws: WebSocket
-        val gen: Int
-        synchronized(lock) {
+        val d = JSONObject().put("requestType", type).put("requestId", id)
+        if (data != null) d.put("requestData", data)
+        val payload = JSONObject().put("op", 6).put("d", d).toString()
+        val sent = synchronized(lock) {
             val s = socket
             if (s == null || _connection.value !is ConnectionState.Connected) throw IllegalStateException("Not connected")
             if (collectionChanging) throw ObsRequestException(-1, "Scene collection changing")
-            ws = s
-            gen = generation
-            pending[id] = gen to deferred
+            pending[id] = generation to deferred
+            try { s.send(payload) } catch (e: Exception) { false }
         }
-        val d = JSONObject().put("requestType", type).put("requestId", id)
-        if (data != null) d.put("requestData", data)
-        val sent = try {
-            ws.send(JSONObject().put("op", 6).put("d", d).toString())
-        } catch (e: Exception) { false }
         if (!sent) {
             pending.remove(id)
             throw ObsRequestException(-1, "Send failed")
@@ -311,6 +306,7 @@ class ObsClient(
                 eventVersion
             }
             val data = request("GetSceneList", null, timeoutMs)
+            if (!data.has("scenes")) throw ObsRequestException(-1, "Missing scenes in scene list response")
             val program = if (data.isNull("currentProgramSceneName")) null
                 else data.optString("currentProgramSceneName").ifEmpty { null }
             val snapshot = SceneState(parseSceneNames(data.optJSONArray("scenes")), program)
@@ -338,7 +334,7 @@ class ObsClient(
         for (i in 0 until minOf(arr.length(), 256)) {
             val o = arr.optJSONObject(i) ?: continue
             val name = o.optString("sceneName")
-            if (name.isNotEmpty()) pairs += name.take(256) to o.optInt("sceneIndex", 0)
+            if (name.isNotEmpty() && !name.contains("(hidden)")) pairs += name.take(256) to o.optInt("sceneIndex", 0)
         }
         return pairs.sortedByDescending { it.second }.map { it.first }.distinct()
     }
@@ -385,6 +381,8 @@ class ObsClient(
             }
             val msg = try {
                 JSONObject(text)
+            } catch (e: StackOverflowError) {
+                return
             } catch (e: Exception) {
                 return
             }
@@ -395,7 +393,7 @@ class ObsClient(
                 if (gen != generation || terminalLatch) return
                 when (msg.optInt("op", -1)) {
                     0 -> failMessage = onHello(webSocket, d)
-                    2 -> {
+                    2 -> if (identifySent && !identified) {
                         identified = true
                         identifyJob?.cancel(); identifyJob = null
                         _connection.value = ConnectionState.Connected
@@ -412,12 +410,14 @@ class ObsClient(
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
             val handled = synchronized(lock) {
                 if (gen != generation || terminalLatch) false else {
-                    webSocket.close(code, reason)
                     handleClose(code, reason)
                     true
                 }
             }
-            if (handled) failPending("Connection closed", gen)
+            if (handled) {
+                failPending("Connection closed", gen)
+                try { webSocket.close(code, reason) } catch (e: Exception) { }
+            }
         }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
@@ -489,7 +489,7 @@ class ObsClient(
                     }
                 }
                 "SceneListChanged" -> {
-                    if (data != null) {
+                    if (data?.has("scenes") == true) {
                         eventVersion++
                         val names = parseSceneNames(data.optJSONArray("scenes"))
                         _scenes.update { it.copy(scenes = names) }
