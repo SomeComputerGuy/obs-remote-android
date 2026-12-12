@@ -29,4 +29,14 @@ class ObsConnectUriTest {
         Case("obsws://192.168.1.10:4455/%C3%28", null, null),
     )
     @Test fun parseTable() { for (c in cases) { val got = ObsConnectUri.parse(c.input); assertEquals("input <${c.input}> url", c.url, got?.url); assertEquals("input <${c.input}> password", c.password, got?.password) } }
+    @Test fun unpairedSurrogatesRejected() {
+        val hi = 0xD800.toChar()
+        val lo = 0xDC00.toChar()
+        val prefix = "obsws://192.168.1.10:4455/"
+        assertEquals("lone high surrogate", null, ObsConnectUri.parse(prefix + hi + "pw"))
+        assertEquals("lone low surrogate", null, ObsConnectUri.parse(prefix + lo + "pw"))
+        assertEquals("trailing high surrogate", null, ObsConnectUri.parse(prefix + "pw" + hi))
+        assertEquals("high surrogate before ascii", null, ObsConnectUri.parse(prefix + "a" + hi + "b"))
+        assertEquals("paired surrogates", String(Character.toChars(0x1F600)), ObsConnectUri.parse(prefix + 0xD83D.toChar() + 0xDE00.toChar())?.password)
+    }
 }

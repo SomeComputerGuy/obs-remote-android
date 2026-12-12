@@ -36,6 +36,9 @@ class ObsUrlTest {
         "192.168.1.10:" to null,
         "ws://[fd00::1]:" to null,
         "ws://@[fd00::1]" to null,
+        "ws://host\\:4455" to null,
+        "host\\:4455" to null,
+        "ws://[fd00::1]\\:4455" to null,
     )
 
     @Test

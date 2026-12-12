@@ -5,6 +5,8 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import java.security.InvalidKeyException
 import java.security.KeyStore
+import java.security.KeyStoreException
+import java.security.ProviderException
 import java.security.UnrecoverableKeyException
 import java.util.Base64
 import javax.crypto.Cipher
@@ -26,7 +28,8 @@ class SettingsStore(context: Context) {
                 ConnectionSettings(url, "", passwordUnreadable = true)
             } else {
                 try {
-                    val key = existingKey() ?: throw IllegalStateException("no keystore key")
+                    val alias = prefs.getString(KEY_PW_ALIAS, ALIAS)?.takeIf { it == ALIAS || it == ALIAS_ALT } ?: ALIAS
+                    val key = existingKey(alias) ?: throw IllegalStateException("no keystore key")
                     val cipher = Cipher.getInstance(TRANSFORMATION)
                     cipher.init(
                         Cipher.DECRYPT_MODE,
@@ -48,25 +51,38 @@ class SettingsStore(context: Context) {
         return try {
             val editor = prefs.edit().putString(KEY_URL, settings.url)
             if (settings.password.isEmpty()) {
-                editor.remove(KEY_PW_IV).remove(KEY_PW_CT).commit()
+                editor.remove(KEY_PW_IV).remove(KEY_PW_CT).remove(KEY_PW_ALIAS).commit()
             } else {
-                val encrypted = try {
-                    encrypt(settings.password)
+                val currentAlias = prefs.getString(KEY_PW_ALIAS, ALIAS)?.takeIf { it == ALIAS || it == ALIAS_ALT } ?: ALIAS
+                val result: Pair<String, Pair<String, String>> = try {
+                    currentAlias to encrypt(settings.password, currentAlias)
                 } catch (e: Exception) {
-                    if (e is InvalidKeyException || e is UnrecoverableKeyException) {
-                        try {
-                            keyStore().deleteEntry(ALIAS)
-                            encrypt(settings.password)
-                        } catch (e: Exception) {
-                            return false
-                        }
-                    } else {
+                    if (!isBadKey(e)) return false
+                    val newAlias = if (currentAlias == ALIAS) ALIAS_ALT else ALIAS
+                    try {
+                        keyStore().deleteEntry(newAlias)
+                    } catch (e: Exception) {
+                        // No entry to remove; getOrCreateKey below creates a fresh one.
+                    }
+                    try {
+                        newAlias to encrypt(settings.password, newAlias)
+                    } catch (e: Exception) {
                         return false
                     }
                 }
-                editor.putString(KEY_PW_IV, encrypted.first)
-                    .putString(KEY_PW_CT, encrypted.second)
+                val committed = editor
+                    .putString(KEY_PW_ALIAS, result.first)
+                    .putString(KEY_PW_IV, result.second.first)
+                    .putString(KEY_PW_CT, result.second.second)
                     .commit()
+                if (committed && result.first != currentAlias) {
+                    try {
+                        keyStore().deleteEntry(currentAlias)
+                    } catch (e: Exception) {
+                        // New ciphertext is committed; a leftover old key is harmless.
+                    }
+                }
+                committed
             }
         } catch (e: Exception) {
             false
@@ -82,6 +98,7 @@ class SettingsStore(context: Context) {
         if (committed) {
             try {
                 keyStore().deleteEntry(ALIAS)
+                keyStore().deleteEntry(ALIAS_ALT)
             } catch (e: Exception) {
                 // Best effort: preferences are gone, a leftover key is harmless.
             }
@@ -89,9 +106,9 @@ class SettingsStore(context: Context) {
         return committed
     }
 
-    private fun encrypt(password: String): Pair<String, String> {
+    private fun encrypt(password: String, alias: String): Pair<String, String> {
         val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey(alias))
         val encoder = Base64.getEncoder()
         val iv = encoder.encodeToString(cipher.iv)
         val ct = encoder.encodeToString(cipher.doFinal(password.toByteArray(Charsets.UTF_8)))
@@ -100,14 +117,14 @@ class SettingsStore(context: Context) {
 
     private fun keyStore(): KeyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
 
-    private fun existingKey(): SecretKey? = keyStore().getKey(ALIAS, null) as? SecretKey
+    private fun existingKey(alias: String): SecretKey? = keyStore().getKey(alias, null) as? SecretKey
 
-    private fun getOrCreateKey(): SecretKey {
-        existingKey()?.let { return it }
+    private fun getOrCreateKey(alias: String): SecretKey {
+        existingKey(alias)?.let { return it }
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
         generator.init(
             KeyGenParameterSpec.Builder(
-                ALIAS,
+                alias,
                 KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
             )
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
@@ -118,12 +135,26 @@ class SettingsStore(context: Context) {
         return generator.generateKey() as SecretKey
     }
 
+    private fun isBadKey(e: Throwable): Boolean {
+        if (e is InvalidKeyException || e is UnrecoverableKeyException) return true
+        if (e !is KeyStoreException && e !is ProviderException) return false
+        val seen = mutableSetOf<Throwable>()
+        var cause = e.cause
+        while (cause != null && seen.add(cause)) {
+            if (cause is InvalidKeyException || cause is UnrecoverableKeyException) return true
+            cause = cause.cause
+        }
+        return false
+    }
+
     private companion object {
         const val FILE = "connection"
         const val KEY_URL = "url"
         const val KEY_PW_IV = "pw_iv"
         const val KEY_PW_CT = "pw_ct"
+        const val KEY_PW_ALIAS = "pw_alias"
         const val ALIAS = "obsr_password"
+        const val ALIAS_ALT = "obsr_password_2"
         const val TRANSFORMATION = "AES/GCM/NoPadding"
         const val TAG_BITS = 128
     }
