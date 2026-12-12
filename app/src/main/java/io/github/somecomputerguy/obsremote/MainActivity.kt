@@ -26,6 +26,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -39,6 +40,15 @@ import io.github.somecomputerguy.obsremote.ui.theme.ObsRemoteTheme
 
 internal fun notificationDenialSnackbar(rationaleBefore: Boolean, rationaleAfter: Boolean, firstAsk: Boolean): Boolean = rationaleBefore || rationaleAfter || firstAsk
 
+// A new notification episode starts on the first foreground entry of this ViewModel
+// (process start / relaunch after finish) or after a genuine stop, never on rotation recreation.
+internal fun notificationEpisodeIsNew(began: Boolean, stopped: Boolean): Boolean = !began || stopped
+
+internal class ForegroundEpisodeState : ViewModel() {
+    var began = false
+    var stopped = false
+}
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -46,6 +56,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             ObsRemoteTheme {
                 val viewModel: AppViewModel = viewModel()
+                val episodeState: ForegroundEpisodeState = viewModel()
                 val screen by viewModel.screen.collectAsStateWithLifecycle()
                 val settingsLoaded by viewModel.settingsLoaded.collectAsStateWithLifecycle()
                 val shouldBeConnected by viewModel.shouldBeConnected.collectAsStateWithLifecycle()
@@ -71,15 +82,24 @@ class MainActivity : ComponentActivity() {
                 }
                 LaunchedEffect(shouldBeConnected, startedTick) {
                     if (!shouldBeConnected) { notificationAskedThisEpisode = false; return@LaunchedEffect }
-                    if (notificationAskedThisEpisode || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-                        context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return@LaunchedEffect
-                    rationaleBefore = this@MainActivity.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)
-                    firstAskPending = !notificationEverAsked
-                    notificationAskedThisEpisode = true
-                    if (runCatching { notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }.isSuccess) notificationEverAsked = true else notificationAskedThisEpisode = false
+                    lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                        if (notificationAskedThisEpisode || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return@repeatOnLifecycle
+                        rationaleBefore = this@MainActivity.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)
+                        firstAskPending = !notificationEverAsked
+                        notificationAskedThisEpisode = true
+                        if (runCatching { notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }.isSuccess) notificationEverAsked = true
+                        else { notificationAskedThisEpisode = false; viewModel.reportNotificationDenied() }
+                    }
                 }
-                LifecycleEventEffect(Lifecycle.Event.ON_START) { notificationAskedThisEpisode = false; startedTick++; viewModel.onStart() }
-                LifecycleEventEffect(Lifecycle.Event.ON_STOP) { if (!isChangingConfigurations) viewModel.onStop() }
+                LifecycleEventEffect(Lifecycle.Event.ON_START) {
+                    if (notificationEpisodeIsNew(episodeState.began, episodeState.stopped)) { notificationAskedThisEpisode = false; startedTick++ }
+                    episodeState.began = true; episodeState.stopped = false
+                    viewModel.onStart()
+                }
+                LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+                    if (!isChangingConfigurations) { episodeState.stopped = true; viewModel.onStop() }
+                }
                 Scaffold(snackbarHost = {
                     SnackbarHost(snackbarHostState) { data ->
                         Snackbar { Text(data.visuals.message, maxLines = 3, overflow = TextOverflow.Ellipsis) }
