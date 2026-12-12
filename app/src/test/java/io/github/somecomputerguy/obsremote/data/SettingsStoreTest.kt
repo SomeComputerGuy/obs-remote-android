@@ -168,4 +168,15 @@ class SettingsStoreTest {
         prefs.map["url"] = "ws://h:4455"; prefs.map["pw_iv"] = "iv"; assertEquals(ConnectionSettings("ws://h:4455", "", true), store(prefs).load())
         val prefs2 = FakePrefs(); val store2 = store(prefs2); assertTrue(store2.save(ConnectionSettings("ws://h:4455", "pw"))); prefs2.map["pw_ct"] = "AAAA"; assertEquals(ConnectionSettings("ws://h:4455", "", true), store2.load())
     }
+    @Test fun clearWithNonStringUrlSucceedsAndRemovesCredentials() {
+        val prefs = FakePrefs(); val cipher = FakeCipher(); val store = store(prefs, cipher)
+        assertTrue(store.save(ConnectionSettings("ws://h:4455", "pw")))
+        assertTrue(store.saveSceneOrder("ws://other:4455", listOf("X", "Y")))
+        prefs.map["url"] = 4455
+        assertEquals(ConnectionSettings("", "", true), store.load())
+        assertTrue(store.clear())
+        assertNull(store.load()); assertFalse(prefs.map.containsKey("url")); assertFalse(prefs.map.containsKey("pw_iv")); assertFalse(prefs.map.containsKey("pw_ct")); assertFalse(prefs.map.containsKey("pw_alias"))
+        assertEquals(listOf("obsr_password", "obsr_password_2"), cipher.deleted)
+        assertEquals(listOf("X", "Y"), store.sceneOrder("ws://other:4455"))
+    }
 }

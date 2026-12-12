@@ -98,7 +98,7 @@ class SettingsStore internal constructor(private val prefs: SettingsPrefs, priva
         var before: Map<String, *>? = null
         val committed = try {
             before = prefs.all
-            val savedUrl = prefs.getString(KEY_URL)
+            val savedUrl = try { prefs.getString(KEY_URL) } catch (e: Exception) { null }
             val editor = prefs.edit().remove(KEY_URL).remove(KEY_PW_IV).remove(KEY_PW_CT).remove(KEY_PW_ALIAS)
             if (savedUrl != null) editor.remove(sceneOrderKey(savedUrl))
             editor.commit()
