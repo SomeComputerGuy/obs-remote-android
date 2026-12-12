@@ -63,32 +63,33 @@ fun MainScreen(viewModel: AppViewModel) {
     val previewStale by viewModel.previewStale.collectAsStateWithLifecycle()
     val gridState = rememberLazyGridState()
     val host = (draft ?: saved)?.url?.let(::hostOfUrl)
-    val statusText = when (val conn = connection) {
-        is ConnectionState.Connecting -> stringResource(R.string.status_connecting)
-        is ConnectionState.Connected ->
+    val texts = mainStatusTexts(connection, shouldBeConnected, (draft ?: saved) != null, scenesLoaded, previewStale)
+    val statusText = when (texts.status) {
+        StatusKind.Connecting -> stringResource(R.string.status_connecting)
+        StatusKind.Connected ->
             if (host.isNullOrEmpty()) stringResource(R.string.status_connected_generic)
             else stringResource(R.string.status_connected, host)
-        is ConnectionState.Disconnected -> stringResource(R.string.status_disconnected)
-        is ConnectionState.Failed -> conn.message
+        StatusKind.Reconnecting -> stringResource(R.string.status_reconnecting)
+        StatusKind.NotConnected -> stringResource(R.string.not_connected)
+        StatusKind.CantConnect -> stringResource(R.string.status_cant_connect)
     }
-    val bannerMessage = when (val conn = connection) {
-        is ConnectionState.Failed -> if (conn.authFailed) null else conn.message
-        is ConnectionState.Disconnected -> if (shouldBeConnected) stringResource(R.string.not_connected) else null
-        else -> null
+    val bannerMessage = when (texts.banner) {
+        BannerKind.None -> null
+        BannerKind.FailedDetail -> texts.bannerDetail
+        BannerKind.NotConnected -> stringResource(R.string.not_connected)
     }
-    val userDisconnected = !shouldBeConnected && (draft ?: saved) != null && connection is ConnectionState.Disconnected
-    val emptyText = when {
-        connection is ConnectionState.Connecting -> stringResource(R.string.status_connecting)
-        connection is ConnectionState.Connected && !scenesLoaded -> stringResource(R.string.loading_scenes)
-        connection is ConnectionState.Connected -> stringResource(R.string.no_scenes)
-        else -> stringResource(R.string.not_connected)
+    val userDisconnected = texts.userDisconnected
+    val emptyText = when (texts.empty) {
+        PlaceholderKind.Empty -> ""
+        PlaceholderKind.LoadingScenes -> stringResource(R.string.loading_scenes)
+        PlaceholderKind.NoScenes -> stringResource(R.string.no_scenes)
+        PlaceholderKind.NoPreview -> ""
     }
-    val previewPlaceholder = when {
-        connection is ConnectionState.Connecting -> stringResource(R.string.status_connecting)
-        connection is ConnectionState.Connected && !scenesLoaded -> stringResource(R.string.loading_scenes)
-        connection is ConnectionState.Connected && previewStale -> stringResource(R.string.no_preview)
-        connection is ConnectionState.Connected -> ""
-        else -> stringResource(R.string.no_preview)
+    val previewPlaceholder = when (texts.preview) {
+        PlaceholderKind.Empty -> ""
+        PlaceholderKind.LoadingScenes -> ""
+        PlaceholderKind.NoScenes -> ""
+        PlaceholderKind.NoPreview -> stringResource(R.string.no_preview)
     }
     Scaffold(
         topBar = {
@@ -260,3 +261,52 @@ private fun SceneGrid(scenes: List<String>, programScene: String?, enabled: Bool
 
 internal fun cantConnectText(message: String, prefix: String = "Can't connect"): String =
     if (message.startsWith(prefix)) message else "$prefix: $message"
+
+internal enum class StatusKind { Connecting, Connected, Reconnecting, NotConnected, CantConnect }
+internal enum class BannerKind { None, FailedDetail, NotConnected }
+internal enum class PlaceholderKind { Empty, LoadingScenes, NoScenes, NoPreview }
+
+internal data class MainStatusTexts(
+    val status: StatusKind,
+    val banner: BannerKind,
+    val bannerDetail: String?,
+    val userDisconnected: Boolean,
+    val empty: PlaceholderKind,
+    val preview: PlaceholderKind,
+)
+
+internal fun mainStatusTexts(
+    connection: ConnectionState,
+    shouldBeConnected: Boolean,
+    hasTarget: Boolean,
+    scenesLoaded: Boolean,
+    previewStale: Boolean,
+): MainStatusTexts {
+    val status = when (connection) {
+        is ConnectionState.Connecting -> StatusKind.Connecting
+        is ConnectionState.Connected -> StatusKind.Connected
+        is ConnectionState.Failed -> StatusKind.CantConnect
+        is ConnectionState.Disconnected -> if (shouldBeConnected) StatusKind.Reconnecting else StatusKind.NotConnected
+    }
+    val banner = when (connection) {
+        is ConnectionState.Failed -> if (connection.authFailed) BannerKind.None else BannerKind.FailedDetail
+        is ConnectionState.Disconnected -> if (shouldBeConnected) BannerKind.NotConnected else BannerKind.None
+        else -> BannerKind.None
+    }
+    val connected = connection is ConnectionState.Connected
+    return MainStatusTexts(
+        status = status,
+        banner = banner,
+        bannerDetail = (connection as? ConnectionState.Failed)?.takeIf { banner == BannerKind.FailedDetail }?.message,
+        userDisconnected = !shouldBeConnected && hasTarget && connection is ConnectionState.Disconnected,
+        empty = when {
+            connected && !scenesLoaded -> PlaceholderKind.LoadingScenes
+            connected -> PlaceholderKind.NoScenes
+            else -> PlaceholderKind.Empty
+        },
+        preview = when {
+            connected && scenesLoaded && previewStale -> PlaceholderKind.NoPreview
+            else -> PlaceholderKind.Empty
+        },
+    )
+}
