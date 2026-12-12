@@ -70,6 +70,8 @@ import kotlinx.coroutines.launch
 internal fun settingsSaveDirty(address: String, password: String, baseUrl: String?, basePassword: String?, passwordUnreadable: Boolean): Boolean =
     passwordUnreadable || settingsDirty(address, password, baseUrl, basePassword)
 
+internal fun settingsSaveEnabled(dirty: Boolean, saveInProgress: Boolean): Boolean = dirty && !saveInProgress
+
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(viewModel: AppViewModel) {
@@ -83,6 +85,7 @@ fun SettingsScreen(viewModel: AppViewModel) {
     val formError by viewModel.formError.collectAsStateWithLifecycle()
     val holdMode by viewModel.holdMode.collectAsStateWithLifecycle()
     val holdDelayMs by viewModel.holdDelayMs.collectAsStateWithLifecycle()
+    val pendingSave by viewModel.pendingSave.collectAsStateWithLifecycle()
     val hasCustomOrder by viewModel.hasCustomOrder.collectAsStateWithLifecycle()
     var showPassword by rememberSaveable(settingsVisit) { mutableStateOf(false) }
     var addressError by rememberSaveable(settingsVisit) { mutableStateOf<String?>(null) }
@@ -102,6 +105,7 @@ fun SettingsScreen(viewModel: AppViewModel) {
     val holdDelayErrorText = stringResource(R.string.hold_delay_error)
     val base = draft ?: saved
     val dirty = settingsSaveDirty(address, password, base?.url, base?.let { seedPassword(conn, it.password) }, base?.passwordUnreadable == true)
+    val saveEnabled = settingsSaveEnabled(dirty, pendingSave)
     val onSave: () -> Unit = {
         val normalized = ObsUrl.normalize(viewModel.settingsAddress.value)
         if (normalized == null) {
@@ -150,7 +154,7 @@ fun SettingsScreen(viewModel: AppViewModel) {
             onValueChange = { viewModel.setSettingsPassword(it) },
             label = { Text(stringResource(R.string.password)) },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
-            keyboardActions = KeyboardActions(onDone = { if (dirty) onSave() }),
+            keyboardActions = KeyboardActions(onDone = { if (saveEnabled) onSave() }),
             visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
             trailingIcon = {
                 TextButton(onClick = { showPassword = !showPassword }, Modifier.heightIn(min = 48.dp)) {
@@ -166,10 +170,10 @@ fun SettingsScreen(viewModel: AppViewModel) {
         formError?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 8.dp)) }
         Button(
             onClick = onSave,
-            enabled = dirty,
+            enabled = saveEnabled,
             modifier = Modifier.fillMaxWidth().padding(top = 20.dp).heightIn(min = 48.dp),
-        ) { Text(stringResource(R.string.save)) }
-        NetworkSection(base?.url)
+        ) { Text(stringResource(if (pendingSave) R.string.status_connecting else R.string.save)) }
+        NetworkSection(address)
         Row(
             modifier = Modifier.fillMaxWidth().padding(top = 20.dp),
             verticalAlignment = Alignment.CenterVertically,

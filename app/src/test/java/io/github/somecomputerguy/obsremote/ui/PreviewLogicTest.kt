@@ -130,6 +130,39 @@ class PreviewLogicTest {
         assertTrue(!shouldRestartPreviewLoop(jobActive = false, previewActiveNow = false))
     }
 
+    @Test fun cancellingPreviewJobDoesNotBlockSuccessor() {
+        assertTrue(previewJobBlocksStart(jobActive = true, jobCancelled = false))
+        assertTrue(!previewJobBlocksStart(jobActive = true, jobCancelled = true))
+        assertTrue(!previewJobBlocksStart(jobActive = false, jobCancelled = false))
+        assertTrue(!previewJobBlocksStart(jobActive = false, jobCancelled = true))
+    }
+
+    @Test fun connectedRoutesSetupAndPendingSaveSettingsOnly() {
+        assertTrue(shouldRouteConnectedToMain(UiScreen.Setup, pendingSave = false, hasTarget = true))
+        assertTrue(!shouldRouteConnectedToMain(UiScreen.Setup, pendingSave = false, hasTarget = false))
+        assertTrue(shouldRouteConnectedToMain(UiScreen.Settings, pendingSave = true, hasTarget = true))
+        assertTrue(!shouldRouteConnectedToMain(UiScreen.Settings, pendingSave = false, hasTarget = true))
+        assertTrue(!shouldRouteConnectedToMain(UiScreen.Main, pendingSave = true, hasTarget = true))
+        assertTrue(!shouldRouteConnectedToMain(UiScreen.About, pendingSave = false, hasTarget = true))
+    }
+
+    @Test fun authFailureRoutesToSetupOnlyFromMainWithoutSaved() {
+        assertTrue(shouldRouteAuthFailureToSetup(UiScreen.Main, savedExists = false))
+        assertTrue(!shouldRouteAuthFailureToSetup(UiScreen.Main, savedExists = true))
+        assertTrue(!shouldRouteAuthFailureToSetup(UiScreen.Settings, savedExists = false))
+        assertTrue(!shouldRouteAuthFailureToSetup(UiScreen.Setup, savedExists = false))
+        assertTrue(!shouldRouteAuthFailureToSetup(UiScreen.About, savedExists = false))
+    }
+
+    @Test fun programChangeToNewSceneClearsStaleFrame() {
+        assertTrue(shouldClearPreviewOnProgramChange("A", "B"))
+        assertTrue(shouldClearPreviewOnProgramChange(null, "B"))
+        assertTrue(!shouldClearPreviewOnProgramChange("A", "A"))
+        // Null is handled by the existing clear-and-cancel path, not this one.
+        assertTrue(!shouldClearPreviewOnProgramChange("A", null))
+        assertTrue(!shouldClearPreviewOnProgramChange(null, null))
+    }
+
     @Test fun awaitSwitchWithinBoundsAWedgedSwitch() = runBlocking {
         val wedged = launch { delay(60_000L) }
         assertFalse(awaitSwitchWithin(wedged, 50L))

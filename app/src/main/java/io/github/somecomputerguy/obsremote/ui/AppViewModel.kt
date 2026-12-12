@@ -57,6 +57,17 @@ internal fun shouldCancelDraftOnClose(savedExists: Boolean): Boolean = savedExis
 
 internal fun shouldRestartPreviewLoop(jobActive: Boolean, previewActiveNow: Boolean): Boolean = jobActive && previewActiveNow
 
+internal fun shouldRouteConnectedToMain(screen: UiScreen, pendingSave: Boolean, hasTarget: Boolean): Boolean =
+    (pendingSave && screen == UiScreen.Settings) || (screen == UiScreen.Setup && hasTarget)
+
+internal fun shouldRouteAuthFailureToSetup(screen: UiScreen, savedExists: Boolean): Boolean =
+    screen == UiScreen.Main && !savedExists
+
+internal fun previewJobBlocksStart(jobActive: Boolean, jobCancelled: Boolean): Boolean = jobActive && !jobCancelled
+
+internal fun shouldClearPreviewOnProgramChange(previous: String?, next: String?): Boolean =
+    next != null && previous != next
+
 // Bounded join: cancelling the join await returns even when the target job is parked in a
 // blocking call that ignores cancellation, so the caller is never wedged by it.
 internal suspend fun awaitSwitchWithin(job: Job, timeoutMs: Long): Boolean =
@@ -136,7 +147,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var lastProgramScene: String? = null
     private var setupEdited = false
     private var settingsEdited = false
-    private var pendingSave = false
+    private val _pendingSave = MutableStateFlow(false)
+    val pendingSave: StateFlow<Boolean> = _pendingSave.asStateFlow()
 
     init {
         viewModelScope.launch {
@@ -158,8 +170,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 when (conn) {
                     is ConnectionState.Connected -> {
                         _authError.value = null; _formError.value = null
-                        if (pendingSave && _screen.value == UiScreen.Settings) {
-                            pendingSave = false
+                        if (shouldRouteConnectedToMain(_screen.value, _pendingSave.value, (manager.draft.value ?: manager.savedSettings.value) != null)) {
+                            _pendingSave.value = false
                             _screen.value = UiScreen.Main
                         }
                         startPreviewLoop()
@@ -170,13 +182,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         // A failure of the user's own Save/connect attempt always reaches the form,
                         // even though typing marked it edited; consuming pendingSave here stops that
                         // one attempt's flag from applying later background-retry outcomes to edits.
-                        val applyToForm = pendingSave || shouldApplyFailureToSetup(_screen.value, edited)
-                        pendingSave = false
+                        val applyToForm = _pendingSave.value || shouldApplyFailureToSetup(_screen.value, edited)
+                        _pendingSave.value = false
                         if (conn.authFailed) {
                             if (applyToForm) setAuthFailure(conn.message)
-                            // Only the initial screen (no saved server) takes auth failures back to the form;
-                            // a saved server's failure stays on Main/Settings and never wipes or reroutes.
-                            if (manager.savedSettings.value == null) _screen.value = UiScreen.Setup
+                            // Only from Main (the screen the reconnect was for) does an auth failure
+                            // with no saved server take the user back to the initial form; a form
+                            // being viewed or edited (Setup/Settings) or About is never yanked away.
+                            if (shouldRouteAuthFailureToSetup(_screen.value, manager.savedSettings.value != null)) _screen.value = UiScreen.Setup
                             previewJob?.cancel()
                         } else {
                             if (applyToForm) _formError.value = cleanServerText(conn.message)
@@ -197,6 +210,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             manager.scenes.collect {
                 if (it.programScene != lastProgramScene) {
+                    if (shouldClearPreviewOnProgramChange(lastProgramScene, it.programScene)) {
+                        _preview.value = null; _previewStale.value = false
+                    }
                     lastProgramScene = it.programScene
                 }
                 if (it.programScene == null) {
@@ -311,7 +327,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun connectFromSetup(url: String, password: String) {
         _authError.value = null; _formError.value = null
-        pendingSave = false
+        _pendingSave.value = false
         _preview.value = null; previewJob?.cancel(); consumeAutoEnsure()
         val gen = ++intentSeq; tapSeq++
         _screen.value = UiScreen.Main
@@ -328,7 +344,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _authError.value = null; _formError.value = null
         _preview.value = null; previewJob?.cancel(); consumeAutoEnsure()
         val gen = ++intentSeq; tapSeq++
-        pendingSave = true
+        _pendingSave.value = true
         viewModelScope.launch(managerDispatcher) { if (intentStillCurrent(gen, intentSeq)) manager.connectFromSetup(url, password) }
         viewModelScope.launch(managerDispatcher) {
             if (intentStillCurrent(gen, intentSeq) && hasStaleAuthFailure()) {
@@ -358,18 +374,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun disconnect() {
         intentSeq++; tapSeq++
-        pendingSave = false
+        _pendingSave.value = false
         _formError.value = null
         viewModelScope.launch(managerDispatcher) { manager.disconnectByUser() }
     }
 
     fun closeSettings() {
-        // Back discards unsaved edits only when a saved server exists to fall back to; with none,
-        // the draft is the user's only copy, so keep it (Setup seeds from it) and its retry target.
-        pendingSave = false
+        // Settings is only entered from Main, so Back returns there whenever a target (saved or
+        // draft) exists; Setup only when nothing was ever entered. With a saved server the draft
+        // is discarded; with none it stays the retry target and Main shows its status.
+        _pendingSave.value = false
         viewModelScope.launch {
             if (shouldCancelDraftOnClose(manager.savedSettings.value != null)) withContext(managerDispatcher) { manager.cancelDraft() }
-            val target = manager.savedSettings.value
+            val target = manager.savedSettings.value ?: manager.draft.value
             if (target == null) {
                 _authError.value = null; _formError.value = null
                 _screen.value = UiScreen.Setup
@@ -392,7 +409,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun forget() {
         intentSeq++; tapSeq++
-        pendingSave = false
+        _pendingSave.value = false
         _authError.value = null; _formError.value = null
         _preview.value = null
         previewJob?.cancel()
@@ -460,7 +477,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private fun startPreviewLoop() {
         if (!previewActive()) return
         val old = previewJob
-        if (old?.isActive == true) return
+        if (old != null && previewJobBlocksStart(old.isActive, old.isCancelled)) return
         lateinit var loopJob: Job
         loopJob = viewModelScope.launch(start = CoroutineStart.LAZY) {
             // Fresh single-thread dispatcher per loop: a predecessor parked in screenshot()'s
