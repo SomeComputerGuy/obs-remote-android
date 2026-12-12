@@ -104,6 +104,7 @@ class ConnectionManager private constructor(context: Context) {
     }
     suspend fun setProgramScene(name: String) = client.setProgramScene(name)
     suspend fun screenshot(sourceName: String, width: Int): ByteArray? = client.screenshot(sourceName, width)
+    fun refresh() = client.refresh()
     private fun beginConnect(url: String, password: String) {
         _shouldBeConnected.value = true; retryAttempt = 0; retryJob?.cancel(); retryJob = null
         startService(); client.connect(url, password)
