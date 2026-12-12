@@ -60,6 +60,11 @@ class ObsUrlTest {
         "ws://obs.example.com:٤٤٥٥" to null,
         "ws://obs.example.com:４４５５" to null,
         "obs.example.com:١٢٣٤" to null,
+        "ws://good.example.com%40evil.example.com:4455" to null,
+        "ws://obs%2Fevil.example.com:4455" to null,
+        "ws://obs.example.com%3A4455" to null,
+        "ws://[fd00::1]junk" to null,
+        "ws://[fd00::1]junk:4455" to null,
     )
 
     @Test

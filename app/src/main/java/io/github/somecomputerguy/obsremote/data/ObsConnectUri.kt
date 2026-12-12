@@ -13,7 +13,7 @@ object ObsConnectUri {
         val slash = rest.indexOf('/')
         val authority = if (slash >= 0) rest.substring(0, slash) else rest
         val path = if (slash >= 0) rest.substring(slash + 1) else null
-        if (authority.isEmpty() || '@' in authority || (path != null && '/' in path)) return null
+        if (authority.isEmpty() || '@' in authority || '%' in authority || (path != null && '/' in path)) return null
         val portText = if (authority.startsWith("[")) {
             val close = authority.indexOf(']')
             if (close < 0 || !authority.substring(close + 1).startsWith(":")) return null
