@@ -216,13 +216,13 @@ private class GatedWs(val real: WebSocket, val gate: CountDownLatch?, val entere
     override fun queueSize() = real.queueSize()
     override fun send(text: String): Boolean {
         if (sendGate != null && text.contains("SetCurrentProgramScene") && sendGateUsed.compareAndSet(false, true)) {
-            sendEntered.countDown(); sendGate.await(5, TimeUnit.SECONDS)
+            sendEntered.countDown(); if (!sendGate.await(5, TimeUnit.SECONDS)) throw AssertionError("send gate not released")
         }
         return real.send(text)
     }
     override fun send(bytes: ByteString) = real.send(bytes)
     override fun close(code: Int, reason: String?) = if (throwOnClose) throw IllegalArgumentException("bad close code") else real.close(code, reason)
-    override fun cancel() { cancelled = true; if (gate != null && gateUsed.compareAndSet(false, true)) { entered.countDown(); gate.await(5, TimeUnit.SECONDS) }; real.cancel() }
+    override fun cancel() { cancelled = true; if (gate != null && gateUsed.compareAndSet(false, true)) { entered.countDown(); if (!gate.await(5, TimeUnit.SECONDS)) throw AssertionError("cancel gate not released") }; real.cancel() }
 }
 
 class ObsClientTest {
@@ -629,16 +629,18 @@ class ObsClientTest {
     @Test
     fun watchdogSilentAfterSuccessfulIdentify() = runBlocking {
         val fake = FakeObs()
-        val client = newClient(identifyTimeoutMs = 300)
+        val client = newClient(identifyTimeoutMs = 3_000)
         client.connect(startServer(fake), "testpassword")
+        val pastDeadline = async { kotlinx.coroutines.delay(3_500) }
         awaitConnected(client)
         val loaded = awaitScenes(client) { it.scenes.isNotEmpty() }
-        try {
-            withTimeout(600) { client.connection.first { it !is ConnectionState.Connected } }
-            fail("watchdog fired after successful identify")
-        } catch (e: kotlinx.coroutines.TimeoutCancellationException) { /* expected: no failure state arrived */ }
+        pastDeadline.await()
+        client.setProgramScene(loaded.scenes.first())
+        withTimeout(5_000) { fake.setSceneReceived.await() }
+        assertEquals(loaded.scenes.first(), fake.lastSetScene)
         assertEquals(ConnectionState.Connected, client.connection.value)
         assertEquals(loaded, client.scenes.value)
+        assertEquals(1, fake.identifyCount)
     }
 
     @Test
@@ -675,14 +677,16 @@ class ObsClientTest {
         awaitConnected(client)
         awaitScenes(client) { it.scenes.isNotEmpty() }
         client.disconnect()
+        assertEquals(ConnectionState.Disconnected, client.connection.value)
         val requests = fake.sceneListRequests
         client.refresh()
-        try {
-            withTimeout(500) { fake.secondSceneListReceived.await() }
-            fail("refresh while disconnected sent a request")
-        } catch (e: kotlinx.coroutines.TimeoutCancellationException) { /* expected: no second GetSceneList arrived */ }
-        assertEquals(requests, fake.sceneListRequests)
-        assertEquals(ConnectionState.Disconnected, client.connection.value)
+        client.connect(startServer(fake), "testpassword")
+        awaitConnected(client)
+        awaitScenes(client) { it.scenes.isNotEmpty() }
+        client.setProgramScene("Scene A")
+        withTimeout(5_000) { fake.setSceneReceived.await() }
+        assertEquals(requests + 1, fake.sceneListRequests)
+        assertEquals(ConnectionState.Connected, client.connection.value)
     }
 
     @Test
@@ -834,6 +838,21 @@ class ObsClientTest {
         client.connect(startServer(fake), "testpassword")
         val state = awaitScenes(client) { it.scenes == listOf("A", "B") }
         assertEquals("A", state.programScene)
+    }
+
+    @Test
+    fun manyScenesAndLongNameRoundTrip() = runBlocking {
+        val longName = "L".repeat(300)
+        val scenes = (0 until 299).map { "Scene $it" to it } + (longName to 299)
+        val fake = FakeObs(scenes = scenes, programScene = longName)
+        val client = newClient()
+        client.connect(startServer(fake), "testpassword")
+        val state = awaitScenes(client) { it.scenes.size == 300 }
+        assertEquals(longName, state.scenes.first())
+        assertEquals(longName, state.programScene)
+        client.setProgramScene(longName)
+        withTimeout(5_000) { fake.setSceneReceived.await() }
+        assertEquals(longName, fake.lastSetScene)
     }
 
     @Test
