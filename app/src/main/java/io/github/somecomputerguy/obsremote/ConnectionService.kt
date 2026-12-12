@@ -9,6 +9,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.combine
 internal fun disconnectIntentStale(intentToken: Long, intentFingerprint: String?, currentToken: Long, currentFingerprint: String): Boolean =
     intentToken != currentToken || intentFingerprint != currentFingerprint
+internal fun sessionFingerprintFor(url: String?): String = "$url"
 class ConnectionService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var manager: ConnectionManager
@@ -16,13 +17,14 @@ class ConnectionService : Service() {
     @Volatile private var lastStartId = 0
     @Volatile private var disconnectToken = 0L
     private var lastText: String? = null
+    private var lastFingerprint: String? = null
     override fun onBind(intent: Intent?): IBinder? = null
     override fun onCreate() {
         super.onCreate()
         manager = ConnectionManager.get(applicationContext)
         createChannel()
-        val text = currentText()
-        startForegroundWith(buildNotification(text)); lastText = text
+        val text = currentText(); val fingerprint = sessionFingerprint()
+        startForegroundWith(buildNotification(text)); lastText = text; lastFingerprint = fingerprint
         scope.launch {
             manager.shouldBeConnected.collect { connected ->
                 if (!connected && !manager.shouldBeConnected.value) { stopped = true; stopForegroundCompat(); stopSelf(lastStartId) }
@@ -31,7 +33,8 @@ class ConnectionService : Service() {
         scope.launch {
             combine(manager.connection, manager.scenes, manager.draft, manager.savedSettings) { _, _, _, _ -> currentText() }
                 .collect { text ->
-                    if (text == lastText || stopped) return@collect
+                    val fingerprint = sessionFingerprint()
+                    if ((text == lastText && fingerprint == lastFingerprint) || stopped) return@collect
                     val notification = withContext(Dispatchers.Default) {
                         try { buildNotification(text) } catch (e: Exception) { null }
                     } ?: return@collect
@@ -42,7 +45,7 @@ class ConnectionService : Service() {
                         else startForegroundWith(notification)
                         true
                     } catch (e: Exception) { false }
-                    if (updated) lastText = text
+                    if (updated) { lastText = text; lastFingerprint = fingerprint }
                 }
         }
     }
@@ -56,8 +59,8 @@ class ConnectionService : Service() {
         disconnectToken++
         val wantConnected = manager.shouldBeConnected.value
         stopped = !wantConnected
-        val text = currentText()
-        startForegroundWith(buildNotification(text)); lastText = text
+        val text = currentText(); val fingerprint = sessionFingerprint()
+        startForegroundWith(buildNotification(text)); lastText = text; lastFingerprint = fingerprint
         if (!wantConnected) { stopForegroundCompat(); stopSelf(startId) }
         return START_NOT_STICKY
     }
@@ -68,7 +71,7 @@ class ConnectionService : Service() {
         super.onDestroy()
     }
     private fun currentText(): String = notificationLine(manager.currentHost(), manager.scenes.value.programScene, manager.connection.value)
-    private fun sessionFingerprint(): String = "${manager.currentTarget()?.url}|${manager.connection.value.javaClass.simpleName}|${manager.scenesLoaded.value}"
+    private fun sessionFingerprint(): String = sessionFingerprintFor(manager.currentTarget()?.url)
     private fun startForegroundWith(notification: Notification) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
             startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
