@@ -14,7 +14,7 @@ data class ConnectionSettings(
         val normalized = if ((scheme == "ws" || scheme == "wss") && authority.isNotEmpty()) ObsUrl.normalize("$scheme://$authority") else null
         val shown = normalized?.let {
             val nsep = it.indexOf("://")
-            val auth = it.substring(nsep + 3).takeWhile { c -> c != '/' && c != '?' && c != '#' && c != '\\' }
+            val auth = it.substring(nsep + 3).takeWhile { c -> c != '/' && c != '?' && c != '#' && c != '\\' }.substringAfterLast('@')
             if (auth.isEmpty()) "***" else it.substring(0, nsep + 3) + auth
         } ?: "***"
         return "ConnectionSettings(url=$shown, password=***, passwordUnreadable=$passwordUnreadable)"

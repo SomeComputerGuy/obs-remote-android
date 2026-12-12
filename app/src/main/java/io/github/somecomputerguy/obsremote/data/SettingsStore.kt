@@ -10,6 +10,7 @@ import java.security.KeyStoreException
 import java.security.ProviderException
 import java.security.UnrecoverableKeyException
 import java.util.Base64
+import javax.crypto.BadPaddingException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -29,18 +30,15 @@ class SettingsStore(context: Context) {
                 ConnectionSettings(url, "", passwordUnreadable = true)
             } else {
                 try {
-                    val alias = prefs.getString(KEY_PW_ALIAS, ALIAS)?.takeIf { it == ALIAS || it == ALIAS_ALT } ?: ALIAS
-                    val key = existingKey(alias) ?: throw IllegalStateException("no keystore key")
-                    val cipher = Cipher.getInstance(TRANSFORMATION)
-                    cipher.init(
-                        Cipher.DECRYPT_MODE,
-                        key,
-                        GCMParameterSpec(TAG_BITS, Base64.getDecoder().decode(ivText)),
-                    )
-                    val plain = cipher.doFinal(Base64.getDecoder().decode(ctText))
-                    ConnectionSettings(url, String(plain, Charsets.UTF_8))
+                    ConnectionSettings(url, decryptStored(ivText, ctText))
                 } catch (e: Exception) {
-                    ConnectionSettings(url, "", passwordUnreadable = true)
+                    if (!isTransientKeystoreError(e)) {
+                        ConnectionSettings(url, "", passwordUnreadable = true)
+                    } else try {
+                        ConnectionSettings(url, decryptStored(ivText, ctText))
+                    } catch (e2: Exception) {
+                        ConnectionSettings(url, "", passwordUnreadable = true)
+                    }
                 }
             }
         } catch (e: Exception) {
@@ -104,6 +102,14 @@ class SettingsStore(context: Context) {
         return committed
     }
 
+    private fun decryptStored(ivText: String, ctText: String): String {
+        val alias = prefs.getString(KEY_PW_ALIAS, ALIAS)?.takeIf { it == ALIAS || it == ALIAS_ALT } ?: ALIAS
+        val key = existingKey(alias) ?: throw IllegalStateException("no keystore key")
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TAG_BITS, Base64.getDecoder().decode(ivText)))
+        return String(cipher.doFinal(Base64.getDecoder().decode(ctText)), Charsets.UTF_8)
+    }
+
     private fun encrypt(password: String, alias: String): Pair<String, String> {
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey(alias))
@@ -155,4 +161,17 @@ internal fun isBadKeyError(e: Throwable): Boolean {
         cause = cause.cause
     }
     return false
+}
+
+internal fun isTransientKeystoreError(e: Throwable): Boolean {
+    var cause: Throwable? = e
+    val seen = mutableSetOf<Throwable>()
+    var transient = false
+    while (cause != null && seen.add(cause)) {
+        if (cause is KeyPermanentlyInvalidatedException || cause is InvalidKeyException ||
+            cause is UnrecoverableKeyException || cause is BadPaddingException) return false
+        if (cause is KeyStoreException || cause is ProviderException) transient = true
+        cause = cause.cause
+    }
+    return transient
 }
