@@ -79,7 +79,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val foreground = MutableStateFlow(false)
     @Volatile private var previewWidthPx = 640
     private var previewJob: Job? = null
-    private var sceneSwitchJob: Job? = null
+    private val sceneSwitches = Channel<String>(Channel.CONFLATED)
+    private val previewDispatcher = Dispatchers.IO.limitedParallelism(1)
     private var screenDecided = false
     private var enteredForegroundOnce = false
     private var wasStopped = false
@@ -138,6 +139,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             manager.events.collect { enqueueSnackbar(_snackbar, it) }
+        }
+        // Single serial consumer: conflated channel keeps only the latest queued tap, and each
+        // switch is awaited before the next is sent, so taps reach OBS in tap order.
+        viewModelScope.launch {
+            while (true) {
+                val name = sceneSwitches.receive()
+                try {
+                    // ObsClient.request() does a blocking socket send before suspending; keep it off Main.
+                    withContext(Dispatchers.IO) { manager.setProgramScene(name) }
+                } catch (e: CancellationException) { throw e
+                } catch (e: ObsRequestException) { enqueueSnackbar(_snackbar, cleanServerText(e.message ?: string(R.string.obs_rejected)))
+                } catch (e: IllegalStateException) { enqueueSnackbar(_snackbar, cleanServerText(e.message ?: string(R.string.not_connected)))
+                } catch (e: Exception) { enqueueSnackbar(_snackbar, cleanServerText(e.message ?: string(R.string.scene_switch_failed))) }
+            }
         }
         viewModelScope.launch {
             var prev = _screen.value
@@ -205,11 +220,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         previewJob?.cancel()
     }
 
+    // A service-start failure leaves the previous auth failure current while shouldBeConnected
+    // stays true; that failure belongs to old credentials and must not block the scheduled retry.
+    private fun hasStaleAuthFailure(): Boolean =
+        manager.shouldBeConnected.value && (manager.connection.value as? ConnectionState.Failed)?.authFailed == true
+
     fun connectFromSetup(url: String, password: String) {
         _authError.value = null; _formError.value = null
         _preview.value = null; previewJob?.cancel(); consumeAutoEnsure()
         _screen.value = UiScreen.Main
         manager.connectFromSetup(url, password)
+        if (hasStaleAuthFailure()) viewModelScope.launch(Dispatchers.Default) {
+            if (hasStaleAuthFailure()) { manager.disconnectByUser(); manager.manualRetry() }
+        }
         startPreviewLoop()
     }
 
@@ -220,14 +243,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun disconnect() {
         _formError.value = null
-        manager.disconnectByUser()
+        viewModelScope.launch(Dispatchers.Default) { manager.disconnectByUser() }
     }
 
     fun cancelSetup() {
+        // Snapshot before cancelDraft clears the draft, or a draft auth failure reads as a saved-server failure.
+        val connBefore = manager.connection.value
+        val savedFailed = savedCredentialsFailed(connBefore, manager.draft.value, manager.savedSettings.value)
         manager.cancelDraft()
-        val conn = manager.connection.value
-        if (savedCredentialsFailed(conn, manager.draft.value, manager.savedSettings.value)) {
-            (conn as? ConnectionState.Failed)?.message?.let { setAuthFailure(it) }
+        if (savedFailed) {
+            (connBefore as? ConnectionState.Failed)?.message?.let { setAuthFailure(it) }
             _screen.value = UiScreen.Setup
             return
         }
@@ -240,11 +265,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (target.passwordUnreadable) {
             _screen.value = UiScreen.Setup
             _authError.value = string(R.string.password_unreadable); _formError.value = null
-            return
-        }
-        if (conn is ConnectionState.Failed && conn.authFailed) {
-            setAuthFailure(conn.message)
-            _screen.value = UiScreen.Setup
             return
         }
         _authError.value = null; _formError.value = null
@@ -277,7 +297,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun retry() {
-        manager.manualRetry()
+        viewModelScope.launch(Dispatchers.Default) {
+            if (hasStaleAuthFailure()) manager.disconnectByUser()
+            manager.manualRetry()
+        }
     }
 
     fun clearAuthError() { _authError.value = null }
@@ -289,16 +312,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setProgramScene(name: String) {
-        sceneSwitchJob?.cancel()
-        sceneSwitchJob = viewModelScope.launch {
-            try {
-                // ObsClient.request() does a blocking socket send before suspending; keep it off Main.
-                withContext(Dispatchers.IO) { manager.setProgramScene(name) }
-            } catch (e: CancellationException) { throw e
-            } catch (e: ObsRequestException) { enqueueSnackbar(_snackbar, cleanServerText(e.message ?: string(R.string.obs_rejected)))
-            } catch (e: IllegalStateException) { enqueueSnackbar(_snackbar, cleanServerText(e.message ?: string(R.string.not_connected)))
-            } catch (e: Exception) { enqueueSnackbar(_snackbar, cleanServerText(e.message ?: string(R.string.scene_switch_failed))) }
-        }
+        sceneSwitches.trySend(name)
     }
 
     private fun string(resId: Int): String = getApplication<Application>().getString(resId)
@@ -335,7 +349,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 withTimeoutOrNull(500L) { old?.join() }
                 while (isActive && previewJob === loopJob && previewActive()) {
                     val width = previewWidthPx
-                    val frame = withContext(Dispatchers.Default) {
+                    val frame = withContext(previewDispatcher) {
                         val scene = manager.scenes.value.programScene
                         val bytes = if (scene == null) null else try {
                             manager.screenshot(scene, width)
