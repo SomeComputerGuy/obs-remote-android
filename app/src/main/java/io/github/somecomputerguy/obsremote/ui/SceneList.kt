@@ -50,7 +50,7 @@ import androidx.compose.ui.zIndex
 import io.github.somecomputerguy.obsremote.R
 import kotlinx.coroutines.withTimeoutOrNull
 
-private const val HOLD_MS = 1500L
+private const val HOLD_MS = 750L
 private const val HOLD_TICK_MS = 16L
 
 internal fun moveScene(list: List<String>, from: Int, to: Int): List<String> {
