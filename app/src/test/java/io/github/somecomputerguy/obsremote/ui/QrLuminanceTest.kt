@@ -1,5 +1,6 @@
 package io.github.somecomputerguy.obsremote.ui
 
+import com.google.zxing.*
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.common.HybridBinarizer
@@ -46,4 +47,13 @@ class QrLuminanceTest {
         val r = runCatching { qrLuminanceSource(ByteArray(16), Int.MAX_VALUE, 0, Int.MAX_VALUE - 1, 10, 10, 0) }
         assertTrue(r.exceptionOrNull() is FrameGeometryException)
     }
+    @Test fun readerFailuresReturnNullAndCorruptFrameDoesNotThrow() {
+        val bmp = BinaryBitmap(HybridBinarizer(qrLuminanceSource(upright, size, 0, 0, size, size, 0))); for (e in listOf(NotFoundException.getNotFoundInstance(), ChecksumException.getChecksumInstance(), FormatException.getFormatInstance())) assertEquals(null, decodeQrBitmap(bmp, FailingReader(e), emptyMap()))
+        assertEquals(text, decodeQrBitmap(bmp, QRCodeReader(), emptyMap()))
+        val bad = upright.copyOf(); for (y in 100..140) for (x in 100..140) { val i = y * size + x; bad[i] = if (bad[i] == 0.toByte()) 255.toByte() else 0 }; assertEquals(null, decodeQrBitmap(BinaryBitmap(HybridBinarizer(qrLuminanceSource(bad, size, 0, 0, size, size, 0))), QRCodeReader(), emptyMap()))
+    }
+    private class FailingReader(private val e: Exception) : Reader {
+        override fun decode(image: BinaryBitmap): Result = throw e
+        override fun decode(image: BinaryBitmap, hints: MutableMap<DecodeHintType, *>): Result = throw e
+        override fun reset() {} }
 }
