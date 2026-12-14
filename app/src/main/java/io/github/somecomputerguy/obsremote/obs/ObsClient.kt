@@ -195,7 +195,7 @@ class ObsClient(
             clearScenesLocked()
             _connection.value = ConnectionState.Disconnected
         }
-        // Graceful close only (OkHttp cancels after its close timeout if unanswered); cancel just when the close could not be enqueued.
+        // OkHttp cancels after its close timeout; cancel only if close could not be queued.
         val closed = try { ws?.close(1000, "Client disconnecting") == true } catch (t: Throwable) { false }
         if (ws != null && !closed) { try { ws.cancel() } catch (t: Throwable) { } }
         toFail.forEach { it.completeExceptionally(ObsRequestException(-1, "Disconnected")) }
@@ -217,7 +217,7 @@ class ObsClient(
                 "GetSourceScreenshot",
                 JSONObject()
                     .put("imageFormat", "jpg")
-                    // obs-websocket GetSourceScreenshot restricts imageWidth to 8..4096 (docs/generated/protocol.md).
+                    // GetSourceScreenshot restricts imageWidth to 8..4096.
                     .put("imageWidth", width.coerceIn(8, 4096))
                     .put("imageCompressionQuality", 70),
                 sceneKey = "sourceName", sceneDisplay = sourceName,
@@ -263,10 +263,7 @@ class ObsClient(
             pending[id] = Triple(gen, deferred, type)
             s
         }
-        // Revalidate and send under sendGate (the gate the collection-changing flip takes first), so a
-        // request is either enqueued before that flip is processed or refused after it, never sent into a
-        // collection change OBS must not receive requests during. Disconnect/connect cancel the socket and
-        // never take this gate, so a parked send cannot block them.
+        // Send under sendGate so a request is enqueued before, or refused after, the collection-changing flip; disconnect/connect never take this gate.
         val sent = synchronized(sendGate) {
             synchronized(lock) {
                 if (callerJob?.isActive == false) { pending.remove(id); throw CancellationException("Cancelled") }
@@ -486,7 +483,7 @@ class ObsClient(
                 }
             }
             if (done) return
-            // Stale reply (event arrived mid-request) is not a failure: retry while the initial deadline lasts; a later refresh accepts after 5 stale replies.
+            // Stale reply: retry while the initial deadline lasts (later refresh accepts after 5).
             delay(150)
         }
     }
@@ -504,9 +501,7 @@ class ObsClient(
     private fun redacted(text: String, url: String): String {
         val hp = hostPortFor(url)
         val replaced = if (url.isEmpty()) text else text.replace(url, hp)
-        // Replace each whitespace-delimited token containing :// by scanning for the
-        // separator (linear); a \S+://\S+ regex backtracks quadratically on a long
-        // token with no separator, which a hostile server comment can supply.
+        // Linear scan, not a \S+://\S+ regex: that backtracks quadratically on a long token.
         val sb = StringBuilder(replaced.length)
         var pos = 0
         while (true) {
@@ -607,8 +602,7 @@ class ObsClient(
                 return
             }
             val ok = synchronized(lock) { if (gen == generation && !terminalLatch) { socket = webSocket; true } else false }
-            // Start the identify budget only after the handshake: OkHttp's connectTimeout bounds the
-            // handshake itself, so the two deadlines no longer race to the same expiry.
+            // Start the identify budget after the handshake: connectTimeout bounds the handshake itself.
             if (ok) launchIdentifyWatchdog(gen, capturedUrl)
         }
 
@@ -620,14 +614,13 @@ class ObsClient(
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) {
-            // Drop stale/terminal generations and bound the backlog synchronously, before queueing,
-            // so retained server input cannot grow past the parse speed. Parsing stays off this thread.
+            // Bound the backlog synchronously here; parsing stays off this thread.
             if (synchronized(lock) { gen != generation || terminalLatch }) return
             enqueueReader(gen, text.length.toLong()) { handleTextMessage(webSocket, text) }
         }
 
         private fun handleTextMessage(webSocket: WebSocket, text: String) {
-            // Stale generations queued before a reconnect are dropped here, before any parsing.
+            // Drop frames queued before a reconnect, before parsing.
             synchronized(lock) { if (gen != generation || terminalLatch) return }
             if (text.length > MAX_FRAME_CHARS) {
                 var deferred: CompletableDeferred<JSONObject>? = null
@@ -643,8 +636,7 @@ class ObsClient(
                         }
                     }
                 } else {
-                    // Above the exempt cap: scan every "requestId" in the frame (key order is not
-                    // guaranteed; real OBS emits requestId before requestType) for a pending screenshot.
+                    // Scan every requestId: key order is not guaranteed (real OBS emits requestId first).
                     var searchFrom = 0
                     while (deferred == null) {
                         val ridKey = text.indexOf("\"requestId\"", searchFrom)
@@ -757,8 +749,7 @@ class ObsClient(
             }
         }
 
-        // Lifecycle callbacks go through the same serial queue as text frames, so a close/failure
-        // is handled only after every frame received before it has been processed (wire order).
+        // Same serial queue as text frames, so close/failure follows earlier frames in wire order.
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
             enqueueReader(gen, 0) {
                 val handled = synchronized(lock) {
