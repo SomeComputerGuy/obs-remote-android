@@ -104,7 +104,7 @@ class SettingsStore internal constructor(private val prefs: SettingsPrefs, priva
             false
         }
         if (committed) {
-            // Preferences are gone; a leftover key decrypts nothing and the next save reuses it.
+            // A leftover key is reused by the next save.
             deleteKey(ALIAS); deleteKey(ALIAS_ALT); return true
         }
         val restored = before?.let { restoreWithRetry { restoreAll(it) } } ?: false
@@ -127,8 +127,7 @@ class SettingsStore internal constructor(private val prefs: SettingsPrefs, priva
         emptyList()
     }
 
-    // Presence of the stored string is the test: a corrupt/empty-decoding value still counts
-    // as stored (it is cleared by reset/clearSceneOrder).
+    // Presence counts as stored, even if the value does not decode.
     fun hasSceneOrder(serverUrl: String): Boolean = try {
         prefs.getString(sceneOrderKey(serverUrl)) != null || legacySceneOrderKeys(serverUrl).any { prefs.getString(it) != null }
     } catch (e: Exception) {

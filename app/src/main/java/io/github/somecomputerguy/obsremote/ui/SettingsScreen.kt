@@ -96,8 +96,7 @@ fun SettingsScreen(viewModel: AppViewModel) {
     val previewIntervalMs by viewModel.previewIntervalMs.collectAsStateWithLifecycle()
     val pendingSave by viewModel.pendingSave.collectAsStateWithLifecycle()
     val hasCustomOrder by viewModel.hasCustomOrder.collectAsStateWithLifecycle()
-    // Observer lives above the scanner early return and follows STARTED/STOPPED, so the network
-    // callback is not left running in the background and is not restarted on every scan.
+    // Above the scanner return; STARTED/STOPPED-bound so it does not run in the background.
     val networkContext = LocalContext.current
     val networkObserver = remember { PhoneNetworkObserver(networkContext.applicationContext) }
     val networkLifecycleOwner = LocalLifecycleOwner.current

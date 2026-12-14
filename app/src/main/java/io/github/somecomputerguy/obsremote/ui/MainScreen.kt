@@ -312,8 +312,7 @@ internal fun mainStatusTexts(
         is ConnectionState.Failed -> StatusKind.CantConnect
         is ConnectionState.Disconnected -> if (shouldBeConnected) StatusKind.Reconnecting else StatusKind.NotConnected
     }
-    // An unreadable saved password can never connect (manualRetry is a no-op for it), so Main
-    // shows its own banner instead of the user-disconnected Connect banner.
+    // Unreadable password cannot connect (retry is a no-op), so suppress that banner.
     val unreadableBanner = passwordUnreadable && connection is ConnectionState.Disconnected
     val banner = when {
         unreadableBanner -> BannerKind.None
@@ -322,9 +321,7 @@ internal fun mainStatusTexts(
         else -> BannerKind.None
     }
     val connected = connection is ConnectionState.Connected
-    // Retrying replays the identical credentials, so for a password-auth failure it can only
-    // fail the same way; Settings (fix the password) is the only productive action. Kicked
-    // and unreachable failures keep Retry.
+    // Retry would replay the same password and fail again; other failures keep Retry.
     val passwordAuthFailed = (connection as? ConnectionState.Failed)?.let { it.authFailed && isPasswordAuthError(it.message) } == true
     return MainStatusTexts(
         status = status,

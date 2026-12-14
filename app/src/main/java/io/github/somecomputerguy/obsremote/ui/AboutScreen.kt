@@ -68,8 +68,7 @@ fun AboutScreen(onBack: () -> Unit) {
     }) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 8.dp)) {
-                // R.mipmap.ic_launcher is an <adaptive-icon> XML, which painterResource cannot load (crash);
-                // draw its raster layers instead, clipped like a launcher icon.
+                // painterResource cannot load the adaptive-icon XML; draw its raster layers.
                 Box(Modifier.size(48.dp).clip(CircleShape)) {
                     Image(painterResource(R.mipmap.ic_launcher_background), null, Modifier.matchParentSize())
                     Image(painterResource(R.mipmap.ic_launcher_foreground), null, Modifier.matchParentSize())

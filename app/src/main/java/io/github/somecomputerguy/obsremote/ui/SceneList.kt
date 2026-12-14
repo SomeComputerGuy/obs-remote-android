@@ -109,9 +109,7 @@ fun SceneList(
     val heights = remember { mutableStateMapOf<String, Int>() }
     var draggingName by remember { mutableStateOf<String?>(null) }
     var draggingDy by remember { mutableFloatStateOf(0f) }
-    // Working order updated synchronously on each drag event: scenesState only refreshes on
-    // recomposition, so a fast drag crossing two thresholds rebuilds from the same stale
-    // snapshot and loses a step unless steps accumulate here first.
+    // Accumulate drag steps synchronously; scenes refresh only on recomposition.
     var dragOrder by remember { mutableStateOf<List<String>?>(null) }
     LaunchedEffect(scenes) {
         if (draggingName != null && draggingName !in scenes) {
