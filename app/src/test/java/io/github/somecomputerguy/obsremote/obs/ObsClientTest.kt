@@ -324,7 +324,6 @@ class ObsClientTest {
 
     @Test
     fun wrongPasswordFailsWithAuthFailed() = runBlocking {
-        // FakeObs verifies the authentication string for "testpassword" and rejects others with 4009.
         val fake = FakeObs(expectedAuthentication = "dcZqJ2YGSFz3S+FGqE35p+YQicfUQd4MxuGZgkBqz+w=")
         val client = newClient()
         client.connect(startServer(fake), "wrongpassword")
@@ -596,7 +595,6 @@ class ObsClientTest {
         val fake2 = FakeObs(scenes = listOf("Only" to 0), programScene = "Only")
         client.connect(startServer(fake2), "testpassword")
         assertEquals("Only", awaitScenes(client) { it.scenes == listOf("Only") }.programScene)
-        // The replaced socket's reader resuming with a queued Changing frame must not poison the new generation.
         val stale = JSONObject().put("op", 5).put("d", JSONObject()
             .put("eventType", "CurrentSceneCollectionChanging").put("eventIntent", 4)
             .put("eventData", JSONObject().put("sceneCollectionName", "New"))).toString()
@@ -1013,7 +1011,7 @@ class ObsClientTest {
         val pendingReq = async(Dispatchers.Default) { runCatching { client.setProgramScene("Scene A") } }
         assertTrue(sendEntered.await(5, TimeUnit.SECONDS))
         val disc = async(Dispatchers.Default) { client.disconnect() }
-        withTimeout(2_000) { disc.await() } // completes while the send is still parked on the gate
+        withTimeout(2_000) { disc.await() }
         assertEquals(ConnectionState.Disconnected, client.connection.value)
         sendGate.countDown()
         val r = withTimeout(2_000) { pendingReq.await() }
@@ -1255,7 +1253,7 @@ class ObsClientTest {
         client.connect(startServer(fake), "testpassword"); awaitConnected(client); awaitScenes(client) { it.programScene == "Scene B" }
         fake.scenes = listOf("Scene A" to 0, "Scene B" to 1, "Scene C" to 2, "Scene D" to 3)
         fake.holdAllSceneListResponses = true; client.refresh() // held snapshots still report program Scene B
-        repeat(5) { staleCycle(fake, client) } // each sends CurrentProgramSceneChanged to Scene C during a flight
+        repeat(5) { staleCycle(fake, client) }
         val state = awaitScenes(client) { it.scenes.contains("Scene D") }
         assertEquals(listOf("Scene D", "Scene C", "Scene B", "Scene A"), state.scenes)
         assertEquals("Scene C", state.programScene)
@@ -1332,7 +1330,7 @@ class ObsClientTest {
         withTimeout(5_000) { fake.sceneListReceived.await() }
         fake.sendEvent("CurrentSceneCollectionChanging", JSONObject().put("sceneCollectionName", "New"))
         assertEquals(SceneState(), awaitScenes(client) { it == SceneState() })
-        fake.releaseHeldSceneList() // Changed never arrives: the deadline must still fail the load
+        fake.releaseHeldSceneList()
         val failed = awaitFailed(client); assertFalse(failed.authFailed)
         assertTrue(failed.message.startsWith("Couldn't load the scene list:")); assertFalse(client.initialLoadComplete.value)
     }
@@ -1387,7 +1385,7 @@ class ObsClientTest {
         val rlo = "Cam‮"
         val fake = FakeObs(scenes = listOf("Cam (2)" to 0), programScene = "Cam (2)")
         val client = newClient(); client.connect(startServer(fake), "testpassword"); awaitConnected(client)
-        assertEquals(listOf("Cam (2)"), awaitScenes(client) { it.scenes == listOf("Cam (2)") }.scenes) // (a)
+        assertEquals(listOf("Cam (2)"), awaitScenes(client) { it.scenes == listOf("Cam (2)") }.scenes)
         fake.scenes = listOf("Cam" to 1, rlo to 0); fake.programScene = rlo // (b) plain Cam top, CamRLO below
         fake.sendEvent("SceneRemoved", JSONObject().put("sceneName", "Cam (2)"))
         val b = awaitScenes(client) { it.scenes == listOf("Cam", "Cam (2)") }
@@ -1396,11 +1394,11 @@ class ObsClientTest {
         fake.sendEvent("SceneRemoved", JSONObject().put("sceneName", "Cam"))
         val c = awaitScenes(client) { it.scenes == listOf("Cam") && it.programScene == "Cam" }
         assertEquals("Cam", c.programScene)
-        fake.sendEvent("SceneListChanged", JSONObject().put("scenes", sceneArray(listOf("Other" to 1, rlo to 0)))) // (d) add a scene
+        fake.sendEvent("SceneListChanged", JSONObject().put("scenes", sceneArray(listOf("Other" to 1, rlo to 0))))
         awaitScenes(client) { it.scenes == listOf("Other", "Cam") }
         fake.sendEvent("CurrentProgramSceneChanged", JSONObject().put("sceneName", "Other"))
         awaitScenes(client) { it.programScene == "Other" }
-        fake.sendEvent("CurrentProgramSceneChanged", JSONObject().put("sceneName", rlo)) // switch back to CamRLO
+        fake.sendEvent("CurrentProgramSceneChanged", JSONObject().put("sceneName", rlo))
         val d = awaitScenes(client) { it.programScene == "Cam" }
         assertTrue(d.programScene in d.scenes)
         client.setProgramScene("Cam"); assertEquals(rlo, fake.lastSetScene)

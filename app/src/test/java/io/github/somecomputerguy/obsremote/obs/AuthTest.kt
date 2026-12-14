@@ -6,8 +6,7 @@ import org.junit.Test
 class AuthTest {
     @Test
     fun authVectorMatchesIndependentPython() {
-        // python3: hashlib.sha256((password+salt).encode()).digest() -> base64 secret,
-        // then sha256((secret+challenge).encode()) -> base64 (see REPORT.md)
+        // Vector from python3 hashlib.sha256: base64(sha256(password+salt)), then base64(sha256(secret+challenge)).
         assertEquals(
             "dcZqJ2YGSFz3S+FGqE35p+YQicfUQd4MxuGZgkBqz+w=",
             authResponse("testpassword", "mysalt123=", "mychallenge456="),
