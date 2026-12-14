@@ -16,7 +16,7 @@ class PreviewLogicTest {
     private fun sampledPixels(w: Int, h: Int, s: Int): Long = (w / s).toLong() * (h / s)
 
     @Test fun tallFrameIsSampledDownToPixelCap() {
-        // Width-only sampling returned 1 here (~31 MP decode); pixel cap must force sampling.
+        // Pixel cap must force sampling here (~31 MP otherwise).
         val s = screenshotSampleSize(1_919, 16_384, 960)
         assertEquals(4, s)
         assertTrue(sampledPixels(1_919, 16_384, s) <= 4_000_000L)
@@ -147,24 +147,19 @@ class PreviewLogicTest {
     }
 
     @Test fun pendingSaveRouteSurvivesNonAuthRetriesUntilResolved() {
-        // Settings Save while OBS is down: first failure is non-auth, manager keeps retrying.
         assertTrue(nextPendingSaveRoute(route = true, conn = ConnectionState.Failed("Can't connect: refused", authFailed = false)))
         assertTrue(nextPendingSaveRoute(route = true, conn = ConnectionState.Connecting))
         assertTrue(nextPendingSaveRoute(route = true, conn = ConnectionState.Disconnected))
-        // Resolved or terminal: route ends.
         assertTrue(!nextPendingSaveRoute(route = true, conn = ConnectionState.Connected))
         assertTrue(!nextPendingSaveRoute(route = true, conn = ConnectionState.Failed("Wrong password", authFailed = true)))
         assertTrue(!nextPendingSaveRoute(route = true, conn = ConnectionState.Failed("OBS ended this session (kicked). Tap Retry to connect again.", authFailed = true)))
-        // No attempt pending: stays unset.
         assertTrue(!nextPendingSaveRoute(route = false, conn = ConnectionState.Failed("Can't connect: refused", authFailed = false)))
         assertTrue(!nextPendingSaveRoute(route = false, conn = ConnectionState.Connected))
     }
 
     @Test fun pendingSaveClearOnDisconnectedGatedBySaveGeneration() {
-        // The stale-clear disconnect recorded against the current save must not clear it,
-        // whether the collector processes it before or after the save re-asserts pendingSave.
+        // Stale-clear for current save must not clear it, before or after re-assert.
         assertFalse(shouldClearPendingSaveOnDisconnected(pendingGen = 3, staleClearGen = 3))
-        // No stale-clear recorded, or one from an older save attempt: a plain disconnect clears.
         assertTrue(shouldClearPendingSaveOnDisconnected(pendingGen = 3, staleClearGen = 0))
         assertTrue(shouldClearPendingSaveOnDisconnected(pendingGen = 4, staleClearGen = 3))
         assertTrue(shouldClearPendingSaveOnDisconnected(pendingGen = 0, staleClearGen = 0))
@@ -190,7 +185,7 @@ class PreviewLogicTest {
         assertTrue(shouldClearPreviewOnProgramChange("A", "B"))
         assertTrue(shouldClearPreviewOnProgramChange(null, "B"))
         assertTrue(!shouldClearPreviewOnProgramChange("A", "A"))
-        // Null is handled by the existing clear-and-cancel path, not this one.
+        // Null uses the clear-and-cancel path, not this one.
         assertTrue(!shouldClearPreviewOnProgramChange("A", null))
         assertTrue(!shouldClearPreviewOnProgramChange(null, null))
     }
@@ -267,7 +262,6 @@ class PreviewLogicTest {
         val job = launch { q.events.collect { shown.add(it) } }
         delay(200); job.cancel(); job.join()
         assertEquals(listOf("a"), shown)
-        // Fully shown: a later collector must not replay it.
         assertEquals(null, withTimeoutOrNull(200) { q.events.first() })
     }
 }

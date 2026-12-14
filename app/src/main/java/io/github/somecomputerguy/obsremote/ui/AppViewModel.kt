@@ -60,18 +60,14 @@ internal fun shouldRestartPreviewLoop(jobActive: Boolean, previewActiveNow: Bool
 internal fun shouldRouteConnectedToMain(screen: UiScreen, pendingSave: Boolean, hasTarget: Boolean): Boolean =
     (pendingSave && screen == UiScreen.Settings) || (screen == UiScreen.Setup && hasTarget)
 
-// A Settings save attempt keeps routing to Main across its background retries: only a
-// Connected (attempt resolved here, wherever the user now is) or an auth failure (terminal,
-// no retry) ends it; Disconnected/Connecting are transient while the manager retries.
+// Route survives background retries; only Connected or auth failure ends it.
 internal fun nextPendingSaveRoute(route: Boolean, conn: ConnectionState): Boolean = when (conn) {
     is ConnectionState.Connected -> false
     is ConnectionState.Failed -> route && !conn.authFailed
     else -> route
 }
 
-// The Disconnected from a save attempt's own stale-auth clear must not clear that attempt's
-// _pendingSave, whenever the collector happens to process it relative to the re-assert: only
-// a clear recorded against the current save generation is exempt.
+// Stale-clear for the current generation must not clear pendingSave.
 internal fun shouldClearPendingSaveOnDisconnected(pendingGen: Int, staleClearGen: Int): Boolean =
     !(staleClearGen != 0 && staleClearGen == pendingGen)
 
@@ -92,8 +88,7 @@ internal const val PREVIEW_PREDECESSOR_WAIT_MS = 5_000L
 internal fun previewPredecessorWaitTimedOut(startedNs: Long, nowNs: Long, timeoutMs: Long): Boolean =
     nowNs - startedNs >= timeoutMs * 1_000_000L
 
-// A successor loop starting over a frame from its predecessor is showing a frozen frame
-// until it publishes its own: stale from the start, cleared only on publish.
+// Successor over predecessor's frame: stale until it publishes.
 internal fun previewStaleAtLoopStart(hasFrame: Boolean): Boolean = hasFrame
 
 internal fun previewWaitMs(published: Boolean, backoffMs: Long, intervalMs: Int): Long =
@@ -101,9 +96,7 @@ internal fun previewWaitMs(published: Boolean, backoffMs: Long, intervalMs: Int)
 
 internal fun nextPreviewBackoffMs(backoffMs: Long): Long = (backoffMs * 2).coerceAtMost(2_000L)
 
-// Bounded join: cancelling the join await returns even when the target job is parked in a
-// blocking call that ignores cancellation, so the caller is never wedged by it. On timeout the
-// job is cancelled so an abandoned switch cannot later apply or add a stale snackbar.
+// Bounded join so a job parked in a blocking call cannot wedge the caller; cancel on timeout.
 internal suspend fun awaitSwitchWithin(job: Job, timeoutMs: Long): Boolean {
     val completed = withTimeoutOrNull(timeoutMs) { job.join() } != null
     if (!completed) job.cancel()
@@ -113,9 +106,7 @@ internal suspend fun awaitSwitchWithin(job: Job, timeoutMs: Long): Boolean {
 internal fun hasStaleAuthFailureState(shouldBeConnected: Boolean, conn: ConnectionState): Boolean =
     shouldBeConnected && (conn as? ConnectionState.Failed)?.authFailed == true
 
-// A message leaves the queue only when emit() returns, i.e. the collector finished showing it.
-// Cancelling the collector mid-show (backgrounding) throws out of emit() and keeps the message
-// for the next collector; fully shown messages are never replayed. Drops oldest when full.
+// Removed only after emit() returns; cancelling mid-show keeps the message queued.
 internal class SnackbarQueue {
     private val lock = Any()
     private val pending = ArrayDeque<String>()
@@ -136,7 +127,7 @@ internal class SnackbarQueue {
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val manager: ConnectionManager = ConnectionManager.get(application)
-    // Placeholder only: MainActivity shows no screen until settingsLoaded, and the collector below decides on that first true.
+    // Placeholder until settingsLoaded; collector decides on first true.
     private val _screen = MutableStateFlow<UiScreen>(UiScreen.Setup)
     val screen: StateFlow<UiScreen> = _screen.asStateFlow()
     val savedSettings = manager.savedSettings
@@ -179,11 +170,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var previewJob: Job? = null
     private var switchJob: Job? = null
     private val sceneSwitches = Channel<Pair<String, Int>>(Channel.CONFLATED)
-    // Serializes connect/disconnect/retry/forget intent so a queued job rechecks intent at run
-    // time and a later intent's manager call always lands after an earlier job's.
+    // Serializes intent jobs so a later intent lands after an earlier job's.
     private val managerDispatcher = Dispatchers.Default.limitedParallelism(1)
-    // Capped at one: a switch parked in a blocking send holds only this slot, so abandoned
-    // switches can never park more shared IO threads; later ones queue (and cancel) here.
+    // Capped at one so a parked blocking send holds only this slot.
     private val switchDispatcher = Dispatchers.IO.limitedParallelism(1)
     @Volatile private var intentSeq = 0
     @Volatile private var tapSeq = 0
@@ -195,12 +184,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var settingsEdited = false
     private val _pendingSave = MutableStateFlow(false)
     val pendingSave: StateFlow<Boolean> = _pendingSave.asStateFlow()
-    // Separate from _pendingSave: that one is consumed by the first failure (form error is
-    // shown once, Save re-enables after an edit); this one routes the attempt's eventual
-    // Connected from Settings to Main. Written from the manager dispatcher too (re-assert).
+    // Separate from _pendingSave so it survives first failure and can still route.
     @Volatile private var pendingSaveRoute = false
-    // Generation of the current _pendingSave attempt, and the generation whose stale-auth
-    // clear disconnect is exempt from clearing it (set just before that disconnect).
+    // Generation whose stale-clear disconnect must not clear pendingSave.
     @Volatile private var pendingSaveGen = 0
     @Volatile private var staleClearSaveGen = 0
 
@@ -236,18 +222,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     is ConnectionState.Failed -> {
                         _preview.value = null
                         val edited = if (_screen.value == UiScreen.Settings) settingsEdited else setupEdited
-                        // A failure of the user's own Save/connect attempt always reaches the form,
-                        // even though typing marked it edited; consuming pendingSave here stops that
-                        // one attempt's flag from applying later background-retry outcomes to edits.
-                        // pendingSaveRoute survives a non-auth failure (updated above): the manager
-                        // keeps retrying the draft and its Connected must still route out of Settings.
+                        // Own attempt reaches form even if edited; route survives non-auth failure.
                         val applyToForm = _pendingSave.value || shouldApplyFailureToSetup(_screen.value, edited)
                         _pendingSave.value = false
                         if (conn.authFailed) {
                             if (applyToForm) setAuthFailure(conn.message)
-                            // Only from Main (the screen the reconnect was for) does an auth failure
-                            // with no saved server take the user back to the initial form; a form
-                            // being viewed or edited (Setup/Settings) or About is never yanked away.
+                            // No saved server: auth failure returns to initial form only from Main.
                             if (shouldRouteAuthFailureToSetup(_screen.value, manager.savedSettings.value != null)) _screen.value = UiScreen.Setup
                             previewJob?.cancel()
                         } else {
@@ -285,10 +265,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             manager.events.collect { snackbarQueue.enqueue(it) }
         }
-        // Conflated channel keeps only the latest queued tap. Each switch runs on the capped
-        // switch dispatcher in its own job and is bounded-joined: a blocking send parked forever
-        // cannot wedge this consumer or park more threads, while a normally completing switch
-        // still finishes before the next is sent (tap order).
+        // Conflated latest tap only; bounded join per switch so parked send cannot wedge consumer.
         viewModelScope.launch {
             while (true) {
                 val (name, gen) = sceneSwitches.receive()
@@ -303,9 +280,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 switchJob = job
                 try {
-                    // 15s exceeds ObsClient's 10s request timeout, which starts after its blocking send.
-                    // awaitSwitchWithin cancels the job on timeout; the generation recheck stops a
-                    // superseded tap's failure snackbar (e.g. after disconnect/onStop bumped tapSeq).
+                    // 15s exceeds 10s request timeout; generation recheck drops superseded failures.
                     if (!awaitSwitchWithin(job, 15_000L) && intentStillCurrent(gen, tapSeq)) snackbarQueue.enqueue(string(R.string.scene_switch_failed))
                 } finally { if (switchJob === job) switchJob = null }
             }
@@ -388,8 +363,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         previewJob?.cancel()
     }
 
-    // A service-start failure leaves the previous auth failure current while shouldBeConnected
-    // stays true; that failure belongs to old credentials and must not block the scheduled retry.
+    // Stale auth failure from old credentials must not block the scheduled retry.
     private fun hasStaleAuthFailure(): Boolean =
         hasStaleAuthFailureState(manager.shouldBeConnected.value, manager.connection.value)
 
@@ -399,9 +373,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _preview.value = null; previewJob?.cancel(); consumeAutoEnsure()
         val gen = ++intentSeq; tapSeq++; switchJob?.cancel()
         _screen.value = UiScreen.Main
-        // Stale-auth clearing and the new attempt run in ONE job, clearing before connecting:
-        // a second job re-reading the state after the async connect starts could misread a fast
-        // auth failure of the new (wrong) password as the old stale failure and re-dial it.
+        // One job: clearing after async connect starts could misread new failure as stale.
         viewModelScope.launch(managerDispatcher) {
             if (!intentStillCurrent(gen, intentSeq)) return@launch
             if (hasStaleAuthFailure()) manager.disconnectByUser()
@@ -421,9 +393,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             if (hasStaleAuthFailure()) { staleClearSaveGen = saveGen; manager.disconnectByUser() }
             if (!intentStillCurrent(gen, intentSeq)) return@launch
             manager.connectFromSetup(url, password)
-            // Re-assert only while in flight (Connecting); if already resolved (service-start
-            // failure -> Disconnected, or fast Failed/Connected consumed by the collector),
-            // clear instead so Save re-enables and consumed flags are not resurrected.
+            // Re-assert only while Connecting; if resolved, clear instead of resurrecting flags.
             if (intentStillCurrent(gen, intentSeq) && saveGen == pendingSaveGen) {
                 val conn = manager.connection.value
                 if (shouldReassertPendingSave(conn)) { _pendingSave.value = true; pendingSaveRoute = true }
@@ -458,15 +428,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun closeSettings() {
-        // Settings is only entered from Main, so Back returns there whenever a target (saved or
-        // draft) exists; Setup only when nothing was ever entered. With a saved server the draft
-        // is discarded; with none it stays the retry target and Main shows its status.
+        // Entered only from Main; back returns there if a target exists, else initial form.
         _pendingSave.value = false; pendingSaveRoute = false
         val gen = ++intentSeq
         viewModelScope.launch {
             if (shouldCancelDraftOnClose(manager.savedSettings.value != null)) withContext(managerDispatcher) { manager.cancelDraft() }
-            // A Save/Disconnect/Forget tapped during the suspension bumps intentSeq and wins:
-            // do not force the screen or queue ensureConnected over the newer intent.
+            // Newer intent during suspension wins; do not override it.
             if (!intentStillCurrent(gen, intentSeq)) return@launch
             val target = manager.savedSettings.value ?: manager.draft.value
             if (target == null) {
@@ -570,20 +537,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (old != null && previewJobBlocksStart(old.isActive, old.isCancelled)) return
         lateinit var loopJob: Job
         loopJob = viewModelScope.launch(start = CoroutineStart.LAZY) {
-            // Fresh single-thread dispatcher per loop: a predecessor parked in screenshot()'s
-            // blocking send holds its dispatcher forever, and successors must not queue behind it.
+            // Fresh dispatcher per loop: predecessor parked in blocking send must not block successors.
             val dispatcher = Dispatchers.IO.limitedParallelism(1)
             var backoffMs = manager.previewIntervalMs.value.toLong()
             var lastGoodAt = System.nanoTime()
             var unavailableAnnounced = false
             try {
-                // Wait (suspending, holding no IO thread) until a cancelled predecessor parked in
-                // screenshot()'s blocking send actually finishes, instead of proceeding after one
-                // bounded join and stranding this loop's IO thread entering sendLock behind it.
-                // The wait is bounded: past the deadline this loop proceeds anyway (its screenshot
-                // then waits on sendLock) rather than waiting forever. Identity/active checks stop
-                // the wait if this loop is itself superseded. _previewStale stays set over the
-                // predecessor's frame until this loop publishes (see startPreviewLoop below).
+                // Bounded wait for predecessor parked in blocking send; stale until publish.
                 val prev = old
                 val waitStartedNs = System.nanoTime()
                 while (prev != null && prev.isActive && isActive && previewJob === loopJob && previewActive() &&

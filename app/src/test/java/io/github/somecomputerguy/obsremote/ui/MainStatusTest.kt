@@ -44,7 +44,7 @@ class MainStatusTest {
     }
 
     @Test fun passwordAuthFailureBannerHasNoRetry() {
-        // Retry replays the identical saved credentials and must fail again; only Settings helps.
+        // Retry with same credentials would fail again; no retry for password auth errors.
         for (msg in listOf("Wrong password", "Password required")) {
             val t = texts(ConnectionState.Failed(msg, true), should = true)
             assertEquals(BannerKind.FailedDetail, t.banner)
@@ -55,9 +55,7 @@ class MainStatusTest {
         assertTrue(texts(ConnectionState.Failed("OBS ended this session (kicked). Tap Retry to connect again.", true), should = true).bannerRetry)
         assertTrue(texts(ConnectionState.Failed("Can't connect: refused", false), should = true).bannerRetry)
         assertTrue(texts(ConnectionState.Failed("Timed out connecting to h:4455", false), should = true).bannerRetry)
-        // Wanted-reconnect banner (Disconnected) keeps its immediate Retry too.
         assertTrue(texts(ConnectionState.Disconnected, should = true).bannerRetry)
-        // No banner: flag irrelevant/false.
         assertTrue(!texts(ConnectionState.Connecting, should = true).bannerRetry)
         assertTrue(!texts(ConnectionState.Connected, should = true).bannerRetry)
     }
@@ -67,10 +65,9 @@ class MainStatusTest {
         assertTrue(t.passwordUnreadableBanner)
         assertTrue(!t.userDisconnected)
         assertEquals(BannerKind.None, t.banner)
-        // Also suppresses the wanted-reconnect banner, whose Retry would be a silent no-op.
+        // Suppresses wanted-reconnect banner, whose Retry would be a silent no-op.
         assertTrue(texts(ConnectionState.Disconnected, should = true, unreadable = true).passwordUnreadableBanner)
         assertEquals(BannerKind.None, texts(ConnectionState.Disconnected, should = true, unreadable = true).banner)
-        // Connected/readable states never show it.
         assertTrue(!texts(ConnectionState.Connected, should = true, unreadable = true).passwordUnreadableBanner)
         assertTrue(!texts(ConnectionState.Disconnected, should = false).passwordUnreadableBanner)
     }
@@ -92,7 +89,6 @@ class MainStatusTest {
         assertTrue(t.userDisconnected)
         assertEquals(PlaceholderKind.Empty, t.empty)
         assertEquals(PlaceholderKind.Empty, t.preview)
-        // No target: no user banner either.
         assertTrue(!texts(ConnectionState.Disconnected, target = false).userDisconnected)
     }
 
