@@ -56,8 +56,7 @@ class ConnectionService : Service() {
                         if (notificationPostStale(snap.token, snap.text, snap.fingerprint, cur.token, cur.text, cur.fingerprint, stopped)) return@collect
                         posted = try {
                             val nm = getSystemService(NotificationManager::class.java)
-                            // activeNotifications is a blocking binder call: keep it (and the
-                            // id scan) off the main thread that handles startForeground deadlines.
+                            // activeNotifications blocks: keep it off the main thread.
                             val alreadyPosted = withContext(Dispatchers.IO) {
                                 isNotificationActive(nm?.activeNotifications?.map { it.id } ?: emptyList(), NOTIFICATION_ID)
                             }
