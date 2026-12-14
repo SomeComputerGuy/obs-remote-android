@@ -7,10 +7,7 @@ class ConnectionServiceLogicTest {
         assertFalse(disconnectIntentStale(3L, "fp-a", 3L, "fp-a"))
     }
     @Test fun sessionFingerprintIsHashedTargetUrlOnly() {
-        // No connection state / scenesLoaded in the fingerprint: Connecting->Connected
-        // and scenesLoaded flips since the notification was built cannot stale Disconnect.
-        // The fingerprint is a SHA-256 hash, never the raw URL (userinfo/query must not
-        // reach the notification PendingIntent extras posted to SystemUI).
+        // Fingerprint is a SHA-256 of the URL only: raw userinfo must not reach SystemUI extras.
         val fp = sessionFingerprintFor("ws://user:secret@a:4455/?token=x")
         assertFalse(fp.contains("secret"))
         assertFalse(fp.contains("token"))

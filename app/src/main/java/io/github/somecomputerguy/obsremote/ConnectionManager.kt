@@ -109,19 +109,13 @@ class ConnectionManager private constructor(context: Context) {
     private var retryAttempt = 0
     private var promoteSaveFailedNotified = false
     private var forgottenBeforeLoad = false
-    // Accessed only under connectLock; bumped on optimistic order writes so a stale collector
-    // read (or a stale write-failure resync) cannot overwrite a newer in-memory order.
+    // connectLock only; bumped on optimistic writes so stale reads cannot overwrite a newer order.
     private var orderWriteSeq = 0
-    // Same discipline for hold-mode writes: a stale write-failure resync must not flip back
-    // a newer toggle the user made while this write was still queued.
     private var holdWriteSeq = 0
     private var holdDelayWriteSeq = 0
     private var previewWriteSeq = 0
     private var previewIntervalWriteSeq = 0
-    // Bumped synchronously by forget() so a queued scene-order write captured for the forgotten
-    // server stays invalid even if the same URL is re-added before that write runs. The
-    // pending/writer fields below are likewise touched only under connectLock (coalescing:
-    // repeated calls overwrite the pending value; a single writer persists the latest).
+    // connectLock only; forget() bumps this so queued writes for a forgotten URL stay invalid.
     private var forgetEpoch = 0
     private var sceneOrderPendingUrl: String? = null
     private var sceneOrderPendingOrder: List<String> = emptyList()
@@ -152,11 +146,7 @@ class ConnectionManager private constructor(context: Context) {
                 if (previewIntervalWriteSeq == 0) _previewIntervalMs.value = previewInterval
             }
         }
-        // Reload the per-server scene order whenever the target (draft ?: saved) changes.
-        // The collect is sequential and the read runs on storeDispatcher; before publishing we
-        // re-check under connectLock that the captured url is still the current target's and
-        // that no optimistic order write landed during the read (orderWriteSeq), so a
-        // slow/stale load cannot overwrite a newer target's or a just-dragged order.
+        // Re-check under connectLock after the read so a stale load cannot overwrite a newer order.
         scope.launch {
             var previousUrl: String? = null
             combine(_saved, _draft) { saved, draft -> (draft ?: saved)?.url }.distinctUntilChanged().collect { url ->
@@ -225,8 +215,7 @@ class ConnectionManager private constructor(context: Context) {
         }
         storeIo {
             synchronized(storeWriteLock) {
-                // Full currency recheck BEFORE any disk write: a draft cancelled, superseded
-                // or disconnected while this save sat queued must not be persisted.
+                // Recheck currency before writing: a cancelled/superseded draft must not be persisted.
                 fun stillCurrent(): Boolean = promotionStillCurrent(
                     draftGeneration, connectGeneration, draftSocketGen, client.connection.value,
                     client.initialLoadComplete.value, client.connectionGeneration.value, draftSocketId,
@@ -237,9 +226,7 @@ class ConnectionManager private constructor(context: Context) {
                         if (stillCurrent()) { _draft.value = null; _saved.value = settings; promoteSaveFailedNotified = false; true } else false
                     }
                     if (!claimed) {
-                        // Superseded during the write itself: restore the authoritative saved
-                        // server on disk, still under storeWriteLock so no newer promotion
-                        // save can interleave between the claim check and the rollback.
+                        // Roll back under storeWriteLock so no newer promotion save interleaves.
                         val authoritative = synchronized(connectLock) { _saved.value }
                         if (authoritative != settings) {
                             val rolledBack = if (authoritative == null) store.clear(settings.url) else store.save(authoritative)
@@ -289,8 +276,7 @@ class ConnectionManager private constructor(context: Context) {
             val t = currentTarget() ?: return
             if (t.passwordUnreadable) return
             if (client.connection.value.let { it is ConnectionState.Failed && it.authFailed }) {
-                // An auth failure deferred while an attempt was pending must be applied here
-                // too, not dropped: clear the pending gen and make the failure terminal.
+                // Apply a deferred auth failure here too; do not drop it.
                 if (authFailureAppliesAtPendingClear(client.connection.value, connectPendingGen, connectGeneration)) { connectPendingGen = -1; applyAuthFailureLocked() }
                 return
             }
@@ -355,9 +341,7 @@ class ConnectionManager private constructor(context: Context) {
     fun forget(): Job {
         _scenesLoaded.value = false
         var prevShould = false
-        // Synchronous part (fast, in-memory only): null the target and bump generation/epoch so
-        // queued writers immediately see no current target. The blocking clear runs on
-        // storeDispatcher below, never on the caller's single-lane thread.
+        // Null the target synchronously; the blocking clear runs on storeDispatcher, not the caller's thread.
         val (prevSaved, prevDraft, gen) = synchronized(connectLock) {
             connectGeneration++; forgottenBeforeLoad = true; forgetEpoch++
             val s = _saved.value; val d = _draft.value; prevShould = _shouldBeConnected.value
@@ -371,11 +355,7 @@ class ConnectionManager private constructor(context: Context) {
             synchronized(storeWriteLock) {
                 val currentSaved = synchronized(connectLock) { _saved.value }
                 cleared = if (forgetShouldClearCredentials(currentSaved)) store.clear(prevDraft?.url) else {
-                    // A newer target was promoted (saved) meanwhile: drop only the forgotten
-                    // servers' scene orders, never wipe the new target's saved keys. A mere
-                    // intervening draft leaves _saved null (forget nulled it synchronously;
-                    // only a promotion sets it), so the forgotten credentials are still the
-                    // ones on disk and must be cleared even though a draft exists.
+                    // Only a promotion sets _saved; a mere draft still requires clearing forgotten credentials.
                     val curUrl = synchronized(connectLock) { currentTarget()?.url }
                     var ok = true
                     prevSaved?.url?.takeIf { it != curUrl }?.let { ok = store.clearSceneOrder(it) && ok }
@@ -491,10 +471,6 @@ class ConnectionManager private constructor(context: Context) {
             val (taken, epoch) = pending
             val (url, ordered, seq) = taken
             synchronized(storeWriteLock) {
-                // Latest-wins coalescing: a superseded snapshot (newer drag or a reset bumped
-                // the seq) is dropped and its successor written by the next loop pass; an
-                // epoch/url mismatch means the server was forgotten (and the URL possibly
-                // re-added) since capture, so the stale order must not be resurrected.
                 val valid = synchronized(connectLock) { sceneOrderWriteValid(epoch, forgetEpoch, seq, orderWriteSeq, url, currentTarget()?.url) }
                 if (valid && !store.saveSceneOrder(url, ordered)) {
                     val (order, has) = try { store.sceneOrder(url) to store.hasSceneOrder(url) } catch (e: Exception) { emptyList<String>() to false }

@@ -43,8 +43,7 @@ import io.github.somecomputerguy.obsremote.ui.theme.ObsRemoteTheme
 
 internal fun notificationDenialSnackbar(rationaleBefore: Boolean, rationaleAfter: Boolean, firstAsk: Boolean): Boolean = rationaleBefore || rationaleAfter || firstAsk
 
-// A new notification episode starts on the first foreground entry of this ViewModel
-// (process start / relaunch after finish) or after a genuine stop, never on rotation recreation.
+// New episode on first entry or after a genuine stop, not on rotation recreation.
 internal fun notificationEpisodeIsNew(began: Boolean, stopped: Boolean): Boolean = !began || stopped
 
 internal fun notificationLaunchAllowed(askedThisEpisode: Boolean, requestPending: Boolean): Boolean =
