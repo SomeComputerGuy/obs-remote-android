@@ -12,6 +12,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -25,6 +26,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -36,7 +38,12 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
@@ -58,6 +65,13 @@ fun MainScreen(viewModel: AppViewModel) {
     val sceneState by viewModel.scenes.collectAsStateWithLifecycle()
     val displaySceneState by viewModel.displayScenes.collectAsStateWithLifecycle()
     val holdMode by viewModel.holdMode.collectAsStateWithLifecycle()
+    val keepScreenOn by viewModel.keepScreenOn.collectAsStateWithLifecycle()
+    val view = LocalView.current
+    val screenOn = shouldKeepScreenOn(keepScreenOn, connection)
+    DisposableEffect(view, screenOn) {
+        view.keepScreenOn = screenOn
+        onDispose { view.keepScreenOn = false }
+    }
     val holdDelayMs by viewModel.holdDelayMs.collectAsStateWithLifecycle()
     val previewEnabled by viewModel.previewEnabled.collectAsStateWithLifecycle()
     val saved by viewModel.savedSettings.collectAsStateWithLifecycle()
@@ -124,6 +138,12 @@ fun MainScreen(viewModel: AppViewModel) {
                             Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.more_options))
                         }
                         DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.keep_screen_on)) },
+                                trailingIcon = { Checkbox(checked = keepScreenOn, onCheckedChange = null) },
+                                onClick = { viewModel.setKeepScreenOn(!keepScreenOn) },
+                                modifier = Modifier.semantics { role = Role.Checkbox; toggleableState = ToggleableState(keepScreenOn) },
+                            )
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.about_title)) },
                                 onClick = { menuExpanded = false; viewModel.openAbout() },
@@ -341,3 +361,6 @@ internal fun mainStatusTexts(
         },
     )
 }
+
+internal fun shouldKeepScreenOn(settingOn: Boolean, connection: ConnectionState): Boolean =
+    settingOn && connection is ConnectionState.Connected

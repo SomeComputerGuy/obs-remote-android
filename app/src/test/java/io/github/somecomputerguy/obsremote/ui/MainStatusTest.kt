@@ -16,6 +16,14 @@ class MainStatusTest {
         unreadable: Boolean = false,
     ) = mainStatusTexts(conn, should, target, loaded, stale, unreadable)
 
+    @Test fun keepScreenOnOnlyWhenSettingOnAndConnected() {
+        assertTrue(shouldKeepScreenOn(true, ConnectionState.Connected))
+        for (c in listOf(ConnectionState.Disconnected, ConnectionState.Connecting, ConnectionState.Failed("x", false), ConnectionState.Failed("x", true))) {
+            assertEquals(false, shouldKeepScreenOn(true, c))
+        }
+        assertEquals(false, shouldKeepScreenOn(false, ConnectionState.Connected))
+    }
+
     @Test fun connectingIsShortStatusOnly() {
         val t = texts(ConnectionState.Connecting, should = true, loaded = false)
         assertEquals(StatusKind.Connecting, t.status)

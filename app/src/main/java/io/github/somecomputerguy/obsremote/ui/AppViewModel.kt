@@ -136,6 +136,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val scenes = manager.scenes
     val displayScenes = manager.displayScenes
     val holdMode = manager.holdMode
+    val keepScreenOn = manager.keepScreenOn
     val holdDelayMs = manager.holdDelayMs
     val previewEnabled = manager.previewEnabled
     val previewIntervalMs = manager.previewIntervalMs
@@ -503,6 +504,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setHoldMode(enabled: Boolean) = manager.setHoldMode(enabled)
+    fun setKeepScreenOn(enabled: Boolean) = manager.setKeepScreenOn(enabled)
     fun setHoldDelayMs(ms: Int) = manager.setHoldDelayMs(ms)
     fun setPreviewEnabled(enabled: Boolean) {
         manager.setPreviewEnabled(enabled)

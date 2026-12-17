@@ -168,6 +168,14 @@ class SettingsStore internal constructor(private val prefs: SettingsPrefs, priva
 
     fun saveHoldMode(enabled: Boolean): Boolean = commitSingleKey(KEY_HOLD_MODE, enabled.toString())
 
+    fun loadKeepScreenOn(): Boolean = try {
+        prefs.getString(KEY_KEEP_SCREEN_ON) != "false"
+    } catch (e: Exception) {
+        true
+    }
+
+    fun saveKeepScreenOn(enabled: Boolean): Boolean = commitSingleKey(KEY_KEEP_SCREEN_ON, enabled.toString())
+
     fun loadHoldDelayMs(): Int = try {
         parseHoldDelayMs(prefs.getString(KEY_HOLD_DELAY_MS) ?: "") ?: HOLD_DELAY_DEFAULT_MS
     } catch (e: Exception) {
@@ -239,6 +247,7 @@ class SettingsStore internal constructor(private val prefs: SettingsPrefs, priva
         const val KEY_PW_CT = "pw_ct"
         const val KEY_PW_ALIAS = "pw_alias"
         const val KEY_HOLD_MODE = "hold_mode_enabled"
+        const val KEY_KEEP_SCREEN_ON = "keep_screen_on"
         const val KEY_HOLD_DELAY_MS = "hold_delay_ms"
         const val KEY_PREVIEW_ENABLED = "preview_enabled"
         const val KEY_PREVIEW_INTERVAL_MS = "preview_interval_ms"

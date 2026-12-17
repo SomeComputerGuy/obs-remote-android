@@ -87,6 +87,8 @@ class ConnectionManager private constructor(context: Context) {
     val hasCustomOrder: StateFlow<Boolean> = _hasCustomOrder.asStateFlow()
     private val _holdMode = MutableStateFlow(true)
     val holdMode: StateFlow<Boolean> = _holdMode.asStateFlow()
+    private val _keepScreenOn = MutableStateFlow(true)
+    val keepScreenOn: StateFlow<Boolean> = _keepScreenOn.asStateFlow()
     private val _holdDelayMs = MutableStateFlow(500)
     val holdDelayMs: StateFlow<Int> = _holdDelayMs.asStateFlow()
     private val _previewEnabled = MutableStateFlow(true)
@@ -112,6 +114,7 @@ class ConnectionManager private constructor(context: Context) {
     // connectLock only; bumped on optimistic writes so stale reads cannot overwrite a newer order.
     private var orderWriteSeq = 0
     private var holdWriteSeq = 0
+    private var keepScreenWriteSeq = 0
     private var holdDelayWriteSeq = 0
     private var previewWriteSeq = 0
     private var previewIntervalWriteSeq = 0
@@ -130,6 +133,7 @@ class ConnectionManager private constructor(context: Context) {
         scope.launch(storeDispatcher) {
             val loaded = try { store.load() } catch (e: Exception) { emitEvent("Couldn't read the saved connection settings. Enter the server again."); null }
             val hold = try { store.loadHoldMode() } catch (e: Exception) { true }
+            val keepScreen = try { store.loadKeepScreenOn() } catch (e: Exception) { true }
             val holdDelay = try { store.loadHoldDelayMs() } catch (e: Exception) { 500 }
             val previewEnabled = try { store.loadPreviewEnabled() } catch (e: Exception) { true }
             val previewInterval = try { store.loadPreviewIntervalMs() } catch (e: Exception) { 1000 }
@@ -141,6 +145,7 @@ class ConnectionManager private constructor(context: Context) {
                 if (applied) _saved.value = loaded
                 if (applied && loaded != null) { _storedOrder.value = initOrder; _hasCustomOrder.value = initHas }
                 _settingsLoaded.value = true; _holdMode.value = hold
+                if (keepScreenWriteSeq == 0) _keepScreenOn.value = keepScreen
                 if (holdDelayWriteSeq == 0) _holdDelayMs.value = holdDelay
                 if (previewWriteSeq == 0) _previewEnabled.value = previewEnabled
                 if (previewIntervalWriteSeq == 0) _previewIntervalMs.value = previewInterval
@@ -385,6 +390,17 @@ class ConnectionManager private constructor(context: Context) {
                 if (!store.saveHoldMode(enabled)) {
                     val restored = store.loadHoldMode()
                     synchronized(connectLock) { if (holdWriteSeq == seq) _holdMode.value = restored }
+                }
+            }
+        }
+    }
+    fun setKeepScreenOn(enabled: Boolean) {
+        val seq = synchronized(connectLock) { _keepScreenOn.value = enabled; keepScreenWriteSeq++; keepScreenWriteSeq }
+        storeIo {
+            synchronized(storeWriteLock) {
+                if (!store.saveKeepScreenOn(enabled)) {
+                    val restored = store.loadKeepScreenOn()
+                    synchronized(connectLock) { if (keepScreenWriteSeq == seq) _keepScreenOn.value = restored }
                 }
             }
         }

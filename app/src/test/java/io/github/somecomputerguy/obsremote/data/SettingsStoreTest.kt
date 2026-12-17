@@ -111,6 +111,14 @@ class SettingsStoreTest {
         prefs2.commits += listOf(false, true); assertFalse(store2.clearSceneOrder("ws://h:4455"))
         assertEquals(listOf("A"), store2.sceneOrder("ws://h:4455"))
     }
+    @Test fun keepScreenOnDefaultTrueRoundTripAndRollback() {
+        val prefs = FakePrefs(); val store = store(prefs)
+        assertTrue(store.loadKeepScreenOn())
+        assertTrue(store.saveKeepScreenOn(false)); assertFalse(store.loadKeepScreenOn()); assertEquals("false", prefs.map["keep_screen_on"])
+        assertTrue(store.saveKeepScreenOn(true)); assertTrue(store.loadKeepScreenOn())
+        prefs.commits += listOf(false, true); assertFalse(store.saveKeepScreenOn(false)); assertTrue(store.loadKeepScreenOn())
+        prefs.map["keep_screen_on"] = "garbage"; assertTrue(store.loadKeepScreenOn())
+    }
     @Test fun holdModeDefaultTrueRoundTripAndRollback() {
         val prefs = FakePrefs(); val store = store(prefs)
         assertTrue(store.loadHoldMode())
