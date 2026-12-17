@@ -1078,6 +1078,7 @@ class ObsClientTest {
             assertTrue(withTimeout(5_000) { first.await() }.isFailure)
             val r2 = withTimeout(5_000) { second.await() }
             assertTrue(r2.isFailure); assertEquals("Timed out", r2.exceptionOrNull()?.message)
+            withTimeout(5_000) { fake.setSceneReceived.await() }; kotlinx.coroutines.delay(300)
             assertEquals("Scene A", fake.lastSetScene)
         } finally { sendGate.countDown() }
     }
