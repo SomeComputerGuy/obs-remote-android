@@ -21,12 +21,15 @@ require(obsrVersionCode >= 1) { "obsr.version must be > 0.0.0 so versionCode >= 
 
 android {
     namespace = "io.github.somecomputerguy.obsremote"
-    compileSdk = 35
+    compileSdk {
+        version = release(37) { minorApiLevel = 2 }
+    }
 
     defaultConfig {
         applicationId = "io.github.somecomputerguy.obsremote"
         minSdk = 26
-        targetSdk = 35
+        // 37 makes LAN access a runtime permission (ACCESS_LOCAL_NETWORK).
+        targetSdk = 36
         versionCode = obsrVersionCode
         versionName = obsrVersion
     }
