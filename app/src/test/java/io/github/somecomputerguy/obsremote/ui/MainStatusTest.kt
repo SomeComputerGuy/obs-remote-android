@@ -2,6 +2,7 @@ package io.github.somecomputerguy.obsremote.ui
 
 import io.github.somecomputerguy.obsremote.obs.ConnectionState
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -129,5 +130,15 @@ class MainStatusTest {
             assertEquals(PlaceholderKind.Empty, t.empty)
             assertEquals(PlaceholderKind.Empty, t.preview)
         }
+    }
+
+    @Test
+    fun localNetworkBannerOnlyWhenUnreachableAndDenied() {
+        val failed = ConnectionState.Failed("timeout", false)
+        assertTrue(localNetworkBlocked(failed, 37) { false })
+        assertFalse(localNetworkBlocked(failed, 37) { true })
+        assertFalse(localNetworkBlocked(failed, 36) { false })
+        assertFalse(localNetworkBlocked(ConnectionState.Failed("auth", true), 37) { false })
+        assertFalse(localNetworkBlocked(ConnectionState.Connecting, 37) { false })
     }
 }

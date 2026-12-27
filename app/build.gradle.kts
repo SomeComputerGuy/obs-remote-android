@@ -28,8 +28,7 @@ android {
     defaultConfig {
         applicationId = "io.github.somecomputerguy.obsremote"
         minSdk = 26
-        // 37 makes LAN access a runtime permission (ACCESS_LOCAL_NETWORK).
-        targetSdk = 36
+        targetSdk = 37
         versionCode = obsrVersionCode
         versionName = obsrVersion
     }

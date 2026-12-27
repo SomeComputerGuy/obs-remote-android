@@ -49,6 +49,12 @@ internal fun notificationEpisodeIsNew(began: Boolean, stopped: Boolean): Boolean
 internal fun notificationLaunchAllowed(askedThisEpisode: Boolean, requestPending: Boolean): Boolean =
     !askedThisEpisode && !requestPending
 
+// Android 17+ blocks LAN connections until the user allows local network access.
+internal fun connectPermissions(sdk: Int): List<String> = buildList {
+    if (sdk >= Build.VERSION_CODES.CINNAMON_BUN) add(Manifest.permission.ACCESS_LOCAL_NETWORK)
+    if (sdk >= Build.VERSION_CODES.TIRAMISU) add(Manifest.permission.POST_NOTIFICATIONS)
+}
+
 internal class ForegroundEpisodeState : ViewModel() {
     var began = false
     var stopped = false
@@ -74,38 +80,45 @@ class MainActivity : ComponentActivity() {
                 }
                 val context = LocalContext.current
                 val notificationPrefs = remember(context) { context.getSharedPreferences("main_activity", Context.MODE_PRIVATE) }
-                var notificationAskedThisEpisode by rememberSaveable { mutableStateOf(false) }
+                var permissionsAskedThisEpisode by rememberSaveable { mutableStateOf(false) }
                 var startedTick by rememberSaveable { mutableStateOf(0) }
                 var notificationEverAsked by remember { mutableStateOf(notificationPrefs.getBoolean("notification_ever_asked", false)) }
                 var rationaleBefore by rememberSaveable { mutableStateOf(false) }
                 var firstAskPending by rememberSaveable { mutableStateOf(false) }
-                var notificationRequestPending by rememberSaveable { mutableStateOf(false) }
-                val notificationLauncher = rememberLauncherForActivityResult(
-                    ActivityResultContracts.RequestPermission(),
-                ) { granted ->
-                    notificationRequestPending = false
-                    if (!granted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                var permissionRequestPending by rememberSaveable { mutableStateOf(false) }
+                val permissionLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.RequestMultiplePermissions(),
+                ) { results ->
+                    permissionRequestPending = false
+                    if (results[Manifest.permission.ACCESS_LOCAL_NETWORK] == true) viewModel.onLocalNetworkGranted()
+                    if (results[Manifest.permission.POST_NOTIFICATIONS] == false && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                         notificationDenialSnackbar(rationaleBefore, this@MainActivity.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS), firstAskPending)
                     ) viewModel.reportNotificationDenied()
                 }
                 LaunchedEffect(shouldBeConnected, startedTick) {
                     if (!shouldBeConnected) return@LaunchedEffect
                     lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                        if (!notificationLaunchAllowed(notificationAskedThisEpisode, notificationRequestPending) || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-                            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return@repeatOnLifecycle
-                        rationaleBefore = this@MainActivity.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)
-                        firstAskPending = !notificationEverAsked
-                        notificationAskedThisEpisode = true
-                        notificationRequestPending = true
-                        if (runCatching { notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }.isSuccess) {
-                            notificationEverAsked = true
-                            notificationPrefs.edit().putBoolean("notification_ever_asked", true).apply()
+                        if (!notificationLaunchAllowed(permissionsAskedThisEpisode, permissionRequestPending)) return@repeatOnLifecycle
+                        val missing = connectPermissions(Build.VERSION.SDK_INT).filter { context.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+                        if (missing.isEmpty()) return@repeatOnLifecycle
+                        val askNotifications = Manifest.permission.POST_NOTIFICATIONS in missing
+                        if (askNotifications) {
+                            rationaleBefore = this@MainActivity.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)
+                            firstAskPending = !notificationEverAsked
                         }
-                        else { notificationAskedThisEpisode = false; notificationRequestPending = false; viewModel.reportNotificationDenied() }
+                        permissionsAskedThisEpisode = true
+                        permissionRequestPending = true
+                        if (runCatching { permissionLauncher.launch(missing.toTypedArray()) }.isSuccess) {
+                            if (askNotifications) {
+                                notificationEverAsked = true
+                                notificationPrefs.edit().putBoolean("notification_ever_asked", true).apply()
+                            }
+                        }
+                        else { permissionsAskedThisEpisode = false; permissionRequestPending = false; if (askNotifications) viewModel.reportNotificationDenied() }
                     }
                 }
                 LifecycleEventEffect(Lifecycle.Event.ON_START) {
-                    if (notificationEpisodeIsNew(episodeState.began, episodeState.stopped)) { notificationAskedThisEpisode = false; notificationRequestPending = false; startedTick++ }
+                    if (notificationEpisodeIsNew(episodeState.began, episodeState.stopped)) { permissionsAskedThisEpisode = false; permissionRequestPending = false; startedTick++ }
                     episodeState.began = true; episodeState.stopped = false
                     viewModel.onStart()
                 }

@@ -1,5 +1,11 @@
 package io.github.somecomputerguy.obsremote.ui
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -38,6 +44,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -90,6 +97,10 @@ fun MainScreen(viewModel: AppViewModel) {
         StatusKind.Reconnecting -> stringResource(R.string.status_reconnecting)
         StatusKind.NotConnected -> stringResource(R.string.not_connected)
         StatusKind.CantConnect -> stringResource(R.string.status_cant_connect)
+    }
+    val context = LocalContext.current
+    val localNetworkBlocked = localNetworkBlocked(connection, Build.VERSION.SDK_INT) {
+        context.checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) == PackageManager.PERMISSION_GRANTED
     }
     val bannerMessage = when (texts.banner) {
         BannerKind.None -> null
@@ -155,7 +166,19 @@ fun MainScreen(viewModel: AppViewModel) {
         },
     ) { innerPadding ->
         Column(Modifier.fillMaxSize().padding(innerPadding)) {
-            if (bannerMessage != null) {
+            if (localNetworkBlocked) {
+                Surface(color = MaterialTheme.colorScheme.errorContainer) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            stringResource(R.string.net_permission_denied), style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
+                        )
+                        TextButton(onClick = {
+                            runCatching { context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))) }
+                        }, Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.net_permission_allow)) }
+                    }
+                }
+            } else if (bannerMessage != null) {
                 Surface(color = MaterialTheme.colorScheme.errorContainer) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(
@@ -304,6 +327,10 @@ internal fun cantConnectText(message: String, prefix: String = "Can't connect"):
     if (message.startsWith(prefix)) message else "$prefix: $message"
 
 internal enum class StatusKind { Connecting, Connected, Reconnecting, NotConnected, CantConnect }
+// An auth failure means OBS was reached, so the network is not what is blocking.
+internal fun localNetworkBlocked(connection: ConnectionState, sdk: Int, granted: () -> Boolean): Boolean =
+    connection is ConnectionState.Failed && !connection.authFailed && sdk >= Build.VERSION_CODES.CINNAMON_BUN && !granted()
+
 internal enum class BannerKind { None, FailedDetail, NotConnected }
 internal enum class PlaceholderKind { Empty, LoadingScenes, NoScenes, NoPreview }
 

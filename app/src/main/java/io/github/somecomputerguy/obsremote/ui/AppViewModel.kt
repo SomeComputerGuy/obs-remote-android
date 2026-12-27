@@ -491,6 +491,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // The attempt started before the grant was blocked; start a fresh one.
+    fun onLocalNetworkGranted() {
+        viewModelScope.launch(managerDispatcher) {
+            if (manager.shouldBeConnected.value && manager.connection.value !is ConnectionState.Connected) manager.manualRetry()
+        }
+    }
+
     fun clearAuthError() { _authError.value = null }
 
     fun reportNotificationDenied() { snackbarQueue.enqueue(string(R.string.notification_denied)) }

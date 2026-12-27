@@ -8,4 +8,6 @@
     <string name="net_this_phone_none">This phone: No network</string>
     <string name="net_different_network">Your phone may be on a different network than OBS</string>
     <string name="net_wifi_settings">Wi-Fi settings</string>
+    <string name="net_permission_denied">Can\'t reach OBS: this app isn\'t allowed to use your local network. Tap Allow, then Permissions, then Nearby devices.</string>
+    <string name="net_permission_allow">Allow</string>
 </resources>
